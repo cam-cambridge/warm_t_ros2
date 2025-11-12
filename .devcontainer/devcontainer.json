@@ -24,7 +24,10 @@
 		// uncomment to use intel iGPU
 		// "--device=/dev/dri"
 		// Share user run time settings
-		"--volume=/run/user/1000:/run/user/1000" // Change 1000 to match your UID
+		"--volume=/run/user/1000:/run/user/1000", // Change 1000 to match your UID
+		// Mount user's SSH keys into the container (read-only) so commands in the
+		// container can use the same keys as the host. Adjust host path if needed.
+		"--volume=${localEnv:HOME}/.ssh:/home/ros/.ssh:ro"
 		// uncomment to use Nvidia GPU with Linux, https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
 		// "--runtime=nvidia"
 		// uncomment to use Nvidia GPU with Windows WSL2

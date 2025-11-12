@@ -7,4 +7,14 @@ repositories:
   examples:
     type: git
     url: https://github.com/ros2/examples.git
-    version: ${ROS_DISTRO}
+    version: jazzy
+
+  panda_description:
+    type: git
+    url: https://github.com/nicholaspalomo/panda_ros2_gazebo.git
+    version: master
+
+  fr3_description:
+    type: git
+    url: https://github.com/frankarobotics/franka_description.git
+    version: jazzy

@@ -1,0 +1,45 @@
+from setuptools import setup
+from glob import glob
+import os
+from pathlib import Path
+
+package_name = 'example_pubsub'
+
+data_files = [
+    # explicit ament resource marker (avoid relying on colcon fallback)
+    ('share/ament_index/resource_index/packages', [os.path.join('resource', package_name)]),
+    ('share/' + package_name, ['package.xml']),
+]
+
+# include launch files if present
+launch_files = glob(os.path.join('launch', '*.py'))
+if launch_files:
+    data_files.append((f'share/{package_name}/launch', launch_files))
+
+# include resource files (preserve directory structure under share/<pkg>/resource)
+resource_dir = Path('resource')
+if resource_dir.is_dir():
+    for path in resource_dir.rglob('*'):
+        if path.is_file():
+            relative_path = path.relative_to(resource_dir)
+            data_files.append((f'share/{package_name}/resource/{relative_path.parent}', [str(path)]))
+
+setup(
+    name=package_name,
+    version='0.1.0',
+    packages=[package_name],
+    data_files=data_files,
+    install_requires=['setuptools', 'fastapi', 'uvicorn'],
+    zip_safe=True,
+    maintainer='Your Name',
+    maintainer_email='you@example.com',
+    description='Simple example publisher and subscriber nodes (Python)',
+    license='Apache License 2.0',
+    tests_require=['pytest'],
+    entry_points={
+        'console_scripts': [
+            'broadcaster = example_pubsub.broadcaster:main',
+            'receiver = example_pubsub.receiver:main',
+        ],
+    },
+)

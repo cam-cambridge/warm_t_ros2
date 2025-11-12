@@ -13,6 +13,9 @@ RUN apt-get update \
     python3-colcon-common-extensions \
     python3-rosdep \
     python3-vcs2l \
+    python3-pip \
+    python3-fastapi \
+    python3-uvicorn \
     sudo \
     # For GUI
     libx11-xcb1 libxcb1 libxcb-render0 libxcb-shm0 libxcb-xfixes0 libxcb-shape0 \
@@ -64,15 +67,15 @@ ENV DEBIAN_FRONTEND=dialog
 
 # ** [Optional] Uncomment this section to install additional packages. **
 #
-# ENV DEBIAN_FRONTEND=noninteractive
-# RUN apt-get update \
-#    && apt-get -y install --no-install-recommends <your-package-list-here> \
-#    #
-#    # Clean up
-#    && apt-get autoremove -y \
-#    && apt-get clean -y \
-#    && rm -rf /var/lib/apt/lists/*
-# ENV DEBIAN_FRONTEND=dialog
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+   && apt-get -y install --no-install-recommends \
+   ros-jazzy-foxglove-bridge \
+   # Clean up
+   && apt-get autoremove -y \
+   && apt-get clean -y \
+   && rm -rf /var/lib/apt/lists/*
+ENV DEBIAN_FRONTEND=dialog
 
 # Set up auto-source of workspace for ros 
 ARG USERNAME=ros
