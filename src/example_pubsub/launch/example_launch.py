@@ -4,6 +4,7 @@ from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import FrontendLaunchDescriptionSource
 from ament_index_python.packages import get_package_share_directory
 import os
+from launch.actions import ExecuteProcess, GroupAction
 
 # include an XML launch file from another package (adjust package/name as needed)
 _xml_launch_path = os.path.join(
@@ -31,9 +32,38 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    sim_node = Node(
+        package='maniskill_sim',
+        executable='maniskill_node',
+        name='simulator',
+        output='screen',
+        emulate_tty=True,
+    )
+
+    urdf = "/workspaces/vscode_ros2_workspace/src/panda_description/description/models/panda/panda.urdf"
+    with open(urdf, 'r') as infp:
+        robot_desc = infp.read()
+    robot_state_publisher_node = Node(
+        package='robot_state_publisher',
+        executable='robot_state_publisher',
+        name='robot_state_publisher',
+        output='screen',
+        emulate_tty=True,
+        parameters=[{'robot_description': robot_desc}],
+    )
+
+    julia_process = ExecuteProcess(
+        cmd=['julia', 'src/virtual_model_controller/resource/ros2_working_example.jl'],
+        output='screen',
+        emulate_tty=True,
+    )
+
     return LaunchDescription([
+        robot_state_publisher_node,
         broadcaster_node,
         receiver_node,
+        sim_node,
+        julia_process,
         IncludeLaunchDescription(
             FrontendLaunchDescriptionSource(_xml_launch_path))
     ])

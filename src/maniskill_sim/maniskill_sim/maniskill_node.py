@@ -1,0 +1,164 @@
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile
+
+from sensor_msgs.msg import Image, JointState
+from std_msgs.msg import Float32MultiArray
+
+import numpy as np
+import time
+
+import mani_skill.envs
+import gymnasium as gym
+
+
+def numpy_to_image_msg(img: np.ndarray) -> Image:
+    """Convert an HxWxC uint8 numpy array (RGB) to sensor_msgs/Image"""
+    if img is None:
+        return None
+    if img.ndim == 2:
+        height, width = img.shape
+        channels = 1
+        encoding = 'mono8'
+    else:
+        height, width, channels = img.shape
+        if channels == 3:
+            encoding = 'rgb8'
+        elif channels == 4:
+            encoding = 'rgba8'
+        else:
+            encoding = 'rgb8'
+
+    msg = Image()
+    msg.height = int(height)
+    msg.width = int(width)
+    msg.encoding = encoding
+    msg.is_bigendian = 0
+    msg.step = int(width * channels)
+    # ensure contiguous uint8
+    arr = np.ascontiguousarray(img, dtype=np.uint8)
+    msg.data = arr.tobytes()
+    return msg
+
+
+
+class ManiSkillBridge(Node):
+    def __init__(self):
+        super().__init__('maniskil_bridge')
+        qos = QoSProfile(depth=10)
+        self.joint_pub = self.create_publisher(JointState, 'joint_states', qos)
+        self.image_pub = self.create_publisher(Image, 'camera/image_raw', qos)
+        self.action_sub = self.create_subscription(
+            Float32MultiArray, 'action', self.action_callback, qos)
+
+        self.get_logger().info('Initializing ManiSkill environment...')
+        self.env = self._make_env()
+        if self.env is None:
+            self.get_logger().error('Could not create ManiSkill environment.')
+
+        self.pending_action = None
+
+        # publish at approx 10 Hz
+        self.timer = self.create_timer(1, self._timer_cb)
+        print('ManiSkill bridge node initialized.')
+
+        self.get_logger().set_level(rclpy.logging.LoggingSeverity.DEBUG)
+
+    def _make_env(self):
+        # Try common creation patterns for ManiSkill envs
+        try:
+            env = gym.make(
+            "PickCube-v1",
+            obs_mode="rgb",  # Options: "rgb", "pointcloud", "state"
+            control_mode="pd_joint_pos_vel",  # End-effector pose control
+            render_mode="rgb_array",  # For rendering observations
+            num_envs=1,  # Number of parallel environments
+            )
+            env.reset()
+            return env
+        except Exception as e:
+            self.get_logger().warning(f'gym.make failed: {e}')
+
+        return None
+
+    def action_callback(self, msg: Float32MultiArray):
+        # store pending action; will be applied on next timer tick
+        try:
+            arr = np.array(msg.data, dtype=np.float32)
+            self.pending_action = arr
+            self.get_logger().debug(f'Received action of length {len(arr)}')
+        except Exception as e:
+            self.get_logger().error(f'Failed to parse action message: {e}')
+
+    def _timer_cb(self):
+        # If pending action present, step environment
+        if self.env is None:
+            return
+
+        try:
+            if self.pending_action is not None:
+                action = self.pending_action
+                self.pending_action = None
+            else:
+                action  = self.env.action_space.sample()
+
+            # ensure action shape
+            try:
+                obs, reward, done, info = self.env.step(action)
+            except Exception:
+                # newer gym returns (obs, reward, terminated, truncated, info)
+                action = np.zeros(self.env.action_space.shape, dtype=np.float32)
+                res = self.env.step(action)
+                if len(res) == 5:
+                    obs, reward, terminated, truncated, info = res
+                    done = terminated or truncated
+                else:
+                    obs = None
+
+            # publish joint state (try to get joint positions if env provides)
+            js = JointState()
+            js.header.stamp = self.get_clock().now().to_msg()
+            js.position =  obs["agent"]["qpos"].cpu().numpy().tolist()[0]
+            js.name = [f'panda_joint{i}' for i in range(7)]
+            js.name.append('panda_finger_joint1')
+            js.name.append('panda_finger_joint2')
+            js.velocity = obs["agent"]["qvel"].cpu().numpy().tolist()[0]
+            self.joint_pub.publish(js)
+
+            # publish rendered image
+            try:
+                # many environments support render(mode='rgb_array')
+                img = None
+                try:
+                    img = self.env.render(mode='rgb_array')
+                except TypeError:
+                    img = self.env.render()
+                if img is not None:
+                    img_msg = numpy_to_image_msg(np.asarray(img.cpu().numpy()[0]))
+                    if img_msg is not None:
+                        img_msg.header.stamp = self.get_clock().now().to_msg()
+                        self.image_pub.publish(img_msg)
+                else:
+                    self.get_logger().debug('No image returned from render()')
+
+            except Exception as e:
+                # don't spam logs
+                self.get_logger().debug(f'Image publish failed: {e}')
+
+        except Exception as e:
+            self.get_logger().error(f'Error in timer callback: {e}')
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = ManiSkillBridge()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+if __name__ == '__main__':
+    main()

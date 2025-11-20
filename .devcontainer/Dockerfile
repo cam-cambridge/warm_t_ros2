@@ -16,8 +16,6 @@ RUN apt-get update \
     python3-rosdep \
     python3-vcs2l \
     python3-pip \
-    python3-fastapi \
-    python3-uvicorn \
     sudo \
     # For GUI
     libx11-xcb1 libxcb1 libxcb-render0 libxcb-shm0 libxcb-xfixes0 libxcb-shape0 \
@@ -75,11 +73,36 @@ RUN apt-get update \
    ros-${ROS_DISTRO}-foxglove-bridge \
    ros-${ROS_DISTRO}-ros-gz \
    ros-${ROS_DISTRO}-urdfdom-py \
+   tightvncserver \
+   xfce4 \
+   xfce4-goodies \
+   wget \
    # Clean up
    && apt-get autoremove -y \
    && apt-get clean -y \
    && rm -rf /var/lib/apt/lists/*
 ENV DEBIAN_FRONTEND=dialog
+
+# install pip packages
+RUN pip3 install --no-cache-dir --break-system-packages \
+    ipython \
+    ipykernel \
+    numpy \
+    mani_skill \
+    torch \
+    torchvision \
+    fastapi \
+    uvicorn
+
+
+RUN cd /tmp && \
+    wget https://julialang-s3.julialang.org/bin/linux/x64/1.11/julia-1.11.0-linux-x86_64.tar.gz && \
+    tar -xvf julia-1.11.0-linux-x86_64.tar.gz && \
+    mv julia-1.11.0 /opt/ && \
+    ln -s /opt/julia-1.11.0/bin/julia /usr/local/bin/julia
+# RUN curl -fsSL https://install.julialang.org | sh -s -- -y
+# RUN juliaup add release
+RUN julia -e 'using Pkg; Pkg.add(["PythonCall","StaticArrays","VMRobotControl","FileIO","MeshIO"])'
 
 # Set up auto-source of workspace for ros 
 ARG USERNAME=ros
@@ -120,3 +143,4 @@ RUN PYTHON_VERSION=$(python3 -c "import sys; print(f'{sys.version_info[0]}.{sys.
  && [ -d "$tgt" ] && ln -s "$tgt" "/opt/ros/${ROS_DISTRO}/lib/ros_site_packages"
 
 ENV AMENT_CPPCHECK_ALLOW_SLOW_VERSIONS=1
+ENV USER=ros
