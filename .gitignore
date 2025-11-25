@@ -43,7 +43,6 @@ htmlcov/
 .ipynb_checkpoints/
 
 # Editor directories and files
-.vscode/
 .idea/
 *.sublime-project
 *.sublime-workspace
