@@ -1,0 +1,44 @@
+rosbag2_bagfile_information:
+  version: 9
+  storage_identifier: mcap
+  duration:
+    nanoseconds: 6751663004
+  starting_time:
+    nanoseconds_since_epoch: 1763993739900556781
+  message_count: 102
+  topics_with_message_count:
+    - topic_metadata:
+        name: /landmark_array
+        type: geometry_msgs/msg/PoseArray
+        serialization_format: cdr
+        offered_qos_profiles:
+          - history: unknown
+            depth: 0
+            reliability: reliable
+            durability: volatile
+            deadline:
+              sec: 9223372036
+              nsec: 854775807
+            lifespan:
+              sec: 9223372036
+              nsec: 854775807
+            liveliness: automatic
+            liveliness_lease_duration:
+              sec: 9223372036
+              nsec: 854775807
+            avoid_ros_namespace_conventions: false
+        type_description_hash: RIHS01_af0cc36d190e104d546d168d6b39df04fa4b4ccecf59cb4c9ed328d3d5004aa0
+      message_count: 102
+  compression_format: ""
+  compression_mode: ""
+  relative_file_paths:
+    - my_landmark_bag2_0.mcap
+  files:
+    - path: my_landmark_bag2_0.mcap
+      starting_time:
+        nanoseconds_since_epoch: 1763993739900556781
+      duration:
+        nanoseconds: 6751663004
+      message_count: 102
+  custom_data: ~
+  ros_distro: jazzy
