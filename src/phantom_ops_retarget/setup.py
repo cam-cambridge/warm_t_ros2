@@ -21,6 +21,7 @@ setup(
         'console_scripts': [
             'phantom_ops_retarget_node = phantom_ops_retarget.phantom_ops_retarget_node:main',
             'landmark_filtering_node = phantom_ops_retarget.landmark_filtering_node:main',
+            'joint_state_spoofer = phantom_ops_retarget.joint_state_spoofer:main',
         ],
     },
 )

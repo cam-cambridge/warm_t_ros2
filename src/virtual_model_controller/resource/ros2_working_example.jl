@@ -24,7 +24,7 @@ using VMRobotControl
 using VMRobotControl: robot_ndof
 using Base.Threads
 using FileIO, UUIDs
-using MeshIO 
+using MeshIO
 
 
 # --- ROS 2 Python Modules ---
@@ -46,7 +46,7 @@ const DESIRED_JOINT_ORDER = [
     ]
 
 # The Channel is typed to our custom struct
-state_channel = Channel{Vector{Float64}}(10)
+state_channel = Channel{Vector{Float64}}(1)
 target_channel = Channel{Vector{Float64}}(1)
 
 # # --- VMRobotControl Setup ---
@@ -75,7 +75,7 @@ add_coordinate!(vm, ReferenceCoord(Ref(SVector(0.4, 0.0, 0.4))); id="Target posi
 add_coordinate!(vms, CoordDifference(".robot.TCP position", ".virtual_mechanism.Target position"); id="Position error")
 
 K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-add_component!(vms, TanhSpring("Position error"; max_force=7.0, stiffness=250.0); id="Linear Spring")
+add_component!(vms, TanhSpring("Position error"; max_force=15.0, stiffness=2500.0); id="Linear Spring")
 D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
 add_component!(vms, LinearDamper(D, "Position error"); id="Linear Damper")
 
@@ -83,23 +83,30 @@ add_component!(vms, LinearDamper(D, "Position error"); id="Linear Damper")
 # These functions now read from/write to the shared control_args dictionary
 
 function f_setup(cache)
+    fr3_coords_ids = Any[]
+    for i in 1:7
+        push!(fr3_coords_ids, get_compiled_coordID(cache, ".robot.J$i"))
+    end
+
     # This function populates the shared dictionary with initial values
     target_position = get_compiled_coordID(cache, ".virtual_mechanism.Target position")
-    return target_position
+    tcp_position = get_compiled_coordID(cache, ".robot.TCP position")
+    return fr3_coords_ids, target_position, tcp_position
 end
 
 function f_control(cache, t, args, dt)
-    target_position = args
+    fr3_coords_ids, target_position, tcp_position = args
     if isready(target_channel)
         new_target = take!(target_channel)
         cache[target_position].coord_data.val[] = SVector(new_target[1], new_target[2], new_target[3])
     end
+    # print("Current TCP position: ", configuration(cache, tcp_position), "\n")
 end
 
 
 function ros_vm_controller(
         vms,
-        qᵛ; 
+        qᵛ;
         gravity=VMRobotControl.DEFAULT_GRAVITY,
         f_setup=VMRobotControl.DEFAULT_F_SETUP,
         f_control=VMRobotControl.DEFAULT_F_CONTROL,
@@ -119,7 +126,15 @@ function ros_vm_controller(
             10  # QoS profile depth
         )
         println("Publisher created for topic: $torque_topic")
-        
+
+        joint_state_topic = "/NS_1/julia_torque_controller/joint_states"
+        joint_state_publisher = node.create_publisher(
+            JointState,
+            joint_state_topic,
+            10  # QoS profile depth
+        )
+        println("Publisher created for topic: $joint_state_topic")
+
         py_callback_wrapper = (pymsg) -> joint_state_callback(pymsg, state_channel)
 
         sub = node.create_subscription(
@@ -144,7 +159,7 @@ function ros_vm_controller(
         println("Main Julia loop is running. Waiting for data...")
 
         control_cache = new_control_cache(vms, qᵛ, gravity)
-    
+
         let # Set initial joint state in cache
             # Create cache
             NDOF = robot_ndof(control_cache)
@@ -171,8 +186,31 @@ function ros_vm_controller(
                 q̇ʳ = latest_state_array[NDOF+1:2*NDOF]
                 # Main control step
                 f_control(control_cache, t, args, dt) # Call user control function
-                
+
+                vm_coords_ids = args[1]
+                # println("before")
+                # println(configuration(control_cache, vm_coords_ids[2]))
                 desired_torques = control_step!(control_cache, t, qʳ, q̇ʳ) # Get desired_torques
+                # println("after")
+                # println(configuration(control_cache, vm_coords_ids[2]))
+
+                # Publish joint states
+                desired_states = zeros(Float64, 2*NDOF)
+                for i in 1:NDOF
+                    # println("i=", i)
+                    # println("whole vector", configuration(control_cache, vm_coords_ids[i]))
+                    # println("element", configuration(control_cache, vm_coords_ids[i])[1])
+                    desired_states[i] = configuration(control_cache, vm_coords_ids[i])[1]
+                    desired_states[i+NDOF] = velocity(control_cache, vm_coords_ids[i])[1]
+                end
+                joint_state_msg = JointState()
+
+                # 1. Convert ALL required data to Python types
+                joint_state_msg.name = pylist(DESIRED_JOINT_ORDER)
+                joint_state_msg.position = pylist(desired_states[1:NDOF])
+                joint_state_msg.velocity = pylist(desired_states[NDOF+1:2*NDOF])
+                joint_state_publisher.publish(joint_state_msg)
+
                 pymsg = Float64MultiArray()
                 pymsg.data = pylist(desired_torques)
                 torque_publisher.publish(pymsg)
@@ -184,7 +222,7 @@ function ros_vm_controller(
         (E = stored_energy(control_cache)) > E_max && error("Initial stored energy exceeds $(E_max)J, was $(E)J")
 
         t = 0.0
-        dt = 0.001 # Control loop time step
+        dt = 0.002 # Control loop time step
         print("Starting main control loop...\n")
         # --- YOUR MAIN CONTROLLER LOOP (Consumer) ---
         while !istaskdone(ros_task)
@@ -211,16 +249,16 @@ end
 # --- 3. The Callback (Producer) ---
 # KEEPS IT SIMPLE! Just convert and send.
 function joint_state_callback(pymsg, state_channel::Channel{Vector{Float64}})
-    
+
     local names::Vector{String}
     local positions::Vector{Float64}
     local velocities::Vector{Float64}
-    
+
     # 1. Convert ALL required data from Python types
     names = pyconvert(Vector{String}, pymsg.name)
     positions = pyconvert(Vector{Float64}, pymsg.position)
     velocities = pyconvert(Vector{Float64}, pymsg.velocity)
-    
+
     try
         # 2. Create lookup maps (Dictionaries)
         #    This maps each joint name to its current position and velocity
@@ -240,7 +278,7 @@ function joint_state_callback(pymsg, state_channel::Channel{Vector{Float64}})
 
             # Assign position
             state_array[i] = pos_map[joint_name]
-            
+
             # Assign velocity (offset by 7)
             state_array[i + 7] = vel_map[joint_name]
         end
@@ -254,11 +292,11 @@ end
 
 
 function target_callback(pymsg, target_channel::Channel{Vector{Float64}})
-    
+
     local target::Vector{Float64}
 
     target = pyconvert(Vector{Float64}, pymsg.data)
-    
+
     try
         # 3. Pre-allocate the 14-element array
         target_array = Vector{Float64}(undef, 3)

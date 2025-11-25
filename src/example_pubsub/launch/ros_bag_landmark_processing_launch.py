@@ -38,6 +38,9 @@ def generate_launch_description():
         name='simulator',
         output='screen',
         emulate_tty=True,
+        remappings=[
+            ('/position_command', '/NS_1/julia_torque_controller/joint_states'),
+        ]
     )
 
     urdf = "/workspaces/vscode_ros2_workspace/src/panda_description/description/models/panda/panda.urdf"
@@ -73,6 +76,14 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    joint_state_spoofer_node = Node(
+        package='phantom_ops_retarget',
+        executable='joint_state_spoofer',
+        name='joint_state_spoofer',
+        output='screen',
+        emulate_tty=True,
+    )
+
     return LaunchDescription([
         robot_state_publisher_node,
         broadcaster_node,
@@ -81,6 +92,7 @@ def generate_launch_description():
         julia_process,
         rosbag_play,
         filter_node,
+        joint_state_spoofer_node,
         IncludeLaunchDescription(
             FrontendLaunchDescriptionSource(_xml_launch_path))
     ])
