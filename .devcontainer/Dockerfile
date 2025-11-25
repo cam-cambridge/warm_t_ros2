@@ -92,7 +92,9 @@ RUN pip3 install --no-cache-dir --break-system-packages \
     torch \
     torchvision \
     fastapi \
-    uvicorn
+    uvicorn \
+    plotly \
+    nbformat
 
 
 RUN cd /tmp && \
