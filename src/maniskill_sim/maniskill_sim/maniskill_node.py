@@ -3,7 +3,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile
 
 from sensor_msgs.msg import Image, JointState
-from std_msgs.msg import Float32MultiArray
+from std_msgs.msg import Float32MultiArray,Float64MultiArray
 
 import numpy as np
 import time
@@ -59,6 +59,11 @@ class ManiSkillBridge(Node):
         self.pos_command_sub = self.create_subscription(
             JointState, 'position_command', self.action_callback, qos)
 
+        self.joint_torque_sub = self.create_subscription(
+            Float64MultiArray, 'joint_torque_command', self.joint_torque_callback, qos)
+
+        self.action_pub = self.create_publisher(Float32MultiArray, 'action_applied', qos)
+
         self.get_logger().info('Initializing ManiSkill environment...')
         self.env = self._make_env()
         if self.env is None:
@@ -71,6 +76,7 @@ class ManiSkillBridge(Node):
         print('ManiSkill bridge node initialized.')
 
         self.get_logger().set_level(rclpy.logging.LoggingSeverity.DEBUG)
+        self.last_joint_state = JointState()
 
     def _make_env(self):
         # Try common creation patterns for ManiSkill envs
@@ -78,7 +84,7 @@ class ManiSkillBridge(Node):
             env = gym.make(
             "PickCube-v1",
             obs_mode="rgb",  # Options: "rgb", "pointcloud", "state"
-            control_mode="pd_joint_pos",  # End-effector pose control
+            control_mode="pd_joint_vel",  # End-effector pose control
             render_mode="rgb_array",  # For rendering observations
             num_envs=1,  # Number of parallel environments
             )
@@ -88,6 +94,11 @@ class ManiSkillBridge(Node):
             self.get_logger().warning(f'gym.make failed: {e}')
 
         return None
+
+    def joint_torque_callback(self, msg: Float64MultiArray):
+        joint_vel = np.array(self.last_joint_state.velocity[:7])
+        joint_vel += np.array(msg.data[:7])
+        self.pending_action = joint_vel.tolist()
 
     def action_callback(self, msg: JointState):
         # store pending action; will be applied on next timer tick
@@ -105,23 +116,13 @@ class ManiSkillBridge(Node):
 
         try:
             if self.pending_action is not None:
-                action = self.pending_action + [0]
+                action = np.array(self.pending_action + [0])
                 self.pending_action = None
             else:
                 action  = self.env.action_space.sample()
 
-            # ensure action shape
-            try:
-                obs, reward, done, info = self.env.step(action)
-            except Exception:
-                # newer gym returns (obs, reward, terminated, truncated, info)
-                action = np.zeros(self.env.action_space.shape, dtype=np.float32)
-                res = self.env.step(action)
-                if len(res) == 5:
-                    obs, reward, terminated, truncated, info = res
-                    done = terminated or truncated
-                else:
-                    obs = None
+            self.action_pub.publish(Float32MultiArray(data=action))
+            obs, reward, terminated, done, info = self.env.step(action)
 
             # publish joint state (try to get joint positions if env provides)
             js = JointState()
@@ -132,6 +133,7 @@ class ManiSkillBridge(Node):
             js.name.append('panda_finger_joint2')
             js.velocity = obs["agent"]["qvel"].cpu().numpy().tolist()[0]
             self.joint_pub.publish(js)
+            self.last_joint_state = js
 
             # publish rendered image
             try:
