@@ -11,9 +11,14 @@ import time
 import mani_skill.envs
 import gymnasium as gym
 
+from PIL import Image as PILImage
 
 def numpy_to_image_msg(img: np.ndarray) -> Image:
     """Convert an HxWxC uint8 numpy array (RGB) to sensor_msgs/Image"""
+
+    image = PILImage.fromarray(img)
+    img = np.array(image.resize((64, 64)))
+
     if img is None:
         return None
     if img.ndim == 2:
@@ -48,8 +53,11 @@ class ManiSkillBridge(Node):
         qos = QoSProfile(depth=10)
         self.joint_pub = self.create_publisher(JointState, 'joint_states', qos)
         self.image_pub = self.create_publisher(Image, 'camera/image_raw', qos)
-        self.action_sub = self.create_subscription(
-            Float32MultiArray, 'action', self.action_callback, qos)
+        # self.action_sub = self.create_subscription(
+        #     Float32MultiArray, 'action', self.action_callback, qos)
+
+        self.pos_command_sub = self.create_subscription(
+            JointState, 'position_command', self.action_callback, qos)
 
         self.get_logger().info('Initializing ManiSkill environment...')
         self.env = self._make_env()
@@ -59,7 +67,7 @@ class ManiSkillBridge(Node):
         self.pending_action = None
 
         # publish at approx 10 Hz
-        self.timer = self.create_timer(1, self._timer_cb)
+        self.timer = self.create_timer(0.1, self._timer_cb)
         print('ManiSkill bridge node initialized.')
 
         self.get_logger().set_level(rclpy.logging.LoggingSeverity.DEBUG)
@@ -70,7 +78,7 @@ class ManiSkillBridge(Node):
             env = gym.make(
             "PickCube-v1",
             obs_mode="rgb",  # Options: "rgb", "pointcloud", "state"
-            control_mode="pd_joint_pos_vel",  # End-effector pose control
+            control_mode="pd_joint_pos",  # End-effector pose control
             render_mode="rgb_array",  # For rendering observations
             num_envs=1,  # Number of parallel environments
             )
@@ -81,12 +89,12 @@ class ManiSkillBridge(Node):
 
         return None
 
-    def action_callback(self, msg: Float32MultiArray):
+    def action_callback(self, msg: JointState):
         # store pending action; will be applied on next timer tick
         try:
-            arr = np.array(msg.data, dtype=np.float32)
+            arr = np.array(msg.position, dtype=np.float32)
             self.pending_action = arr
-            self.get_logger().debug(f'Received action of length {len(arr)}')
+            # self.get_logger().debug(f'Received action of length {len(arr)}')
         except Exception as e:
             self.get_logger().error(f'Failed to parse action message: {e}')
 
@@ -97,7 +105,7 @@ class ManiSkillBridge(Node):
 
         try:
             if self.pending_action is not None:
-                action = self.pending_action
+                action = self.pending_action + [0]
                 self.pending_action = None
             else:
                 action  = self.env.action_space.sample()
