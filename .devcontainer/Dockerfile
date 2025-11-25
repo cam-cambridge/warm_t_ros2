@@ -28,7 +28,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 ENV DEBIAN_FRONTEND=dialog
 
-### For Windows, uncomment the following lines to install WSLg dependencies and utilize vGPU acceleration 
+### For Windows, uncomment the following lines to install WSLg dependencies and utilize vGPU acceleration
 # ENV DEBIAN_FRONTEND=noninteractive
 # RUN apt-get update \
 #    && apt-get -y install \
@@ -46,7 +46,7 @@ ENV DEBIAN_FRONTEND=dialog
 
 ################
 # uncomment below for nvidia support
-# Expose the nvidia driver to allow opengl 
+# Expose the nvidia driver to allow opengl
 # Dependencies for glvnd and X11.
 ################
 RUN apt-get update \
@@ -77,6 +77,9 @@ RUN apt-get update \
    xfce4 \
    xfce4-goodies \
    wget \
+   git-lfs \
+   nano \
+   vim \
    # Clean up
    && apt-get autoremove -y \
    && apt-get clean -y \
@@ -106,7 +109,7 @@ RUN cd /tmp && \
 # RUN juliaup add release
 RUN julia -e 'using Pkg; Pkg.add(["PythonCall","StaticArrays","VMRobotControl","FileIO","MeshIO"])'
 
-# Set up auto-source of workspace for ros 
+# Set up auto-source of workspace for ros
 ARG USERNAME=ros
 ARG USER_UID=1000
 ARG USER_GID=$USER_UID
