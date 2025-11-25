@@ -24,6 +24,14 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    filter_node = Node(
+        package='phantom_ops_retarget',
+        executable='landmark_filtering_node',
+        name='landmark_filter_node',
+        output='screen',
+        emulate_tty=True,
+    )
+
     receiver_node = Node(
         package='example_pubsub',
         executable='receiver',
@@ -64,6 +72,7 @@ def generate_launch_description():
         receiver_node,
         sim_node,
         julia_process,
+        filter_node,
         IncludeLaunchDescription(
             FrontendLaunchDescriptionSource(_xml_launch_path))
     ])
