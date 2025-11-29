@@ -14,6 +14,8 @@ from rclpy.node import Node
 from geometry_msgs.msg import Pose, PoseArray
 from ament_index_python.packages import get_package_share_directory
 
+from visualization_msgs.msg import Marker, MarkerArray
+
 
 class Broadcaster(Node):
     def __init__(self, http_host='0.0.0.0', http_port=8000):
@@ -21,6 +23,9 @@ class Broadcaster(Node):
         # Publisher for LandmarkArray messages created from incoming HTTP JSON
         self.publisher_ = self.create_publisher(
             PoseArray, 'landmark_array', 10)
+
+        self.marker_publisher = self.create_publisher(
+            MarkerArray, 'landmark_marker_array', 10)
 
         # Simple FastAPI app served in a background thread
         self.app = FastAPI()
@@ -32,6 +37,7 @@ class Broadcaster(Node):
                 request, dict) else []
 
             landmark_array_msg = PoseArray()
+            ma = MarkerArray()
             landmark_array_msg.header.frame_id = "world"
             for idx, lm in enumerate(landmarks):
                 self.get_logger().debug(f'Processing landmark entry: {lm}')
@@ -41,12 +47,31 @@ class Broadcaster(Node):
                     p.position.y = float(lm.get('y', 0.0))
                     p.position.z = float(lm.get('z', 0.0))
                     landmark_array_msg.poses.append(p)
+
+                    m = Marker()
+                    m.header.frame_id = "world"
+                    m.header.stamp = self.get_clock().now().to_msg()
+                    m.ns = "landmarks"
+                    m.id = idx
+                    m.type = Marker.SPHERE
+                    m.action = Marker.ADD
+                    m.pose = p
+                    m.scale.x = 0.05
+                    m.scale.y = 0.05
+                    m.scale.z = 0.05
+                    m.color.r = 0.0
+                    m.color.g = 1.0
+                    m.color.b = 0.0
+                    m.color.a = 0.8
+                    m.lifetime = rclpy.duration.Duration(seconds=5).to_msg()
+                    ma.markers.append(m)
                 except Exception as e:
                     self.get_logger().warning(
                         f'Invalid landmark entry {lm}: {e}')
 
             # publish the message
             self.publisher_.publish(landmark_array_msg)
+            self.marker_publisher.publish(ma)
             self.get_logger().info(
                 f'Published PoseArray message with {len(landmark_array_msg.poses)} poses'
             )

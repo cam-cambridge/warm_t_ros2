@@ -85,6 +85,13 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    static_transform_publisher_node = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='static_tf_world_camera_frame',
+        arguments=['0', '0', '0', '0', '0', '-90', 'world', 'camera_frame'],
+    )
+
     return LaunchDescription([
         robot_state_publisher_node,
         broadcaster_node,
@@ -94,6 +101,7 @@ def generate_launch_description():
         rosbag_play,
         filter_node,
         joint_state_spoofer_node,
+        static_transform_publisher_node,
         IncludeLaunchDescription(
             FrontendLaunchDescriptionSource(_xml_launch_path))
     ])
