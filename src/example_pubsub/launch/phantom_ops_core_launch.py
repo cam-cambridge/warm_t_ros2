@@ -15,7 +15,6 @@ _xml_launch_path = os.path.join(
 
 
 def generate_launch_description():
-    """Launch broadcaster and receiver nodes from example_pubsub."""
     broadcaster_node = Node(
         package='example_pubsub',
         executable='broadcaster',
@@ -32,16 +31,19 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
-    sim_node = Node(
-        package='maniskill_sim',
-        executable='maniskill_node',
-        name='simulator',
+    joint_state_spoofer_node = Node(
+        package='phantom_ops_retarget',
+        executable='joint_state_spoofer',
+        name='joint_state_spoofer',
         output='screen',
         emulate_tty=True,
-        remappings=[
-            # ('/position_command', '/NS_1/julia_torque_controller/joint_states'),
-            ('/joint_torque_command', '/NS_1/julia_torque_controller/external_torques'),
-        ]
+    )
+
+    static_transform_publisher_node = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='static_tf_world_camera_frame',
+        arguments=['0', '0', '0', '0', '0', '-90', 'world', 'camera_frame'],
     )
 
     urdf = "/workspaces/vscode_ros2_workspace/src/panda_description/description/models/panda/panda.urdf"
@@ -64,41 +66,19 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    fn = 'src/virtual_model_controller/resource/ros2_working_example.jl'
+    fn = "src/virtual_model_controller/resource/ros2_example_with_virtual_robot.jl"
     julia_process = ExecuteProcess(
-        cmd=['julia', 'src/virtual_model_controller/resource/ros2_working_example.jl'],
+        cmd=["julia", fn],
         output='screen',
         emulate_tty=True,
-    )
-
-    rosbag_path = "/workspaces/vscode_ros2_workspace/data/my_landmark_bag"
-    rosbag_play = ExecuteProcess(
-        cmd=['ros2', 'bag', 'play', rosbag_path, '--loop'],
-        output='screen',
-        emulate_tty=True,
-    )
-
-    joint_state_spoofer_node = Node(
-        package='phantom_ops_retarget',
-        executable='joint_state_spoofer',
-        name='joint_state_spoofer',
-        output='screen',
-        emulate_tty=True,
-    )
-
-    static_transform_publisher_node = Node(
-        package='tf2_ros',
-        executable='static_transform_publisher',
-        name='static_tf_world_camera_frame',
-        arguments=['0', '0', '0', '0', '0', '-90', 'world', 'camera_frame'],
     )
 
     return LaunchDescription([
         robot_state_publisher_node,
         broadcaster_node,
         receiver_node,
-        sim_node,
         julia_process,
-        rosbag_play,
         filter_node,
         joint_state_spoofer_node,
         static_transform_publisher_node,
