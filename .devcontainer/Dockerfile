@@ -1,6 +1,6 @@
-FROM osrf/ros:jazzy-desktop-full
+FROM osrf/ros:humble-desktop-full
 
-ENV ROS_DISTRO=jazzy
+ENV ROS_DISTRO=humble
 
 # Set up dev packages
 ENV DEBIAN_FRONTEND=noninteractive
@@ -87,10 +87,10 @@ RUN apt-get update \
 ENV DEBIAN_FRONTEND=dialog
 
 # install pip packages
-RUN pip3 install --no-cache-dir --break-system-packages \
+RUN pip3 install --no-cache-dir \
     ipython \
     ipykernel \
-    numpy \
+    numpy==1.25.0 \
     mani_skill \
     torch \
     torchvision \

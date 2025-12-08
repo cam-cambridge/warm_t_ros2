@@ -1,13 +1,13 @@
 # List of repositories to use within your workspace
 # See https://github.com/dirk-thomas/vcstool
-############ 
+############
 # Example:
 ############
 repositories:
   examples:
     type: git
     url: https://github.com/ros2/examples.git
-    version: jazzy
+    version: humble
 
   panda_description:
     type: git
@@ -17,4 +17,4 @@ repositories:
   fr3_description:
     type: git
     url: https://github.com/frankarobotics/franka_description.git
-    version: jazzy
+    version: humble

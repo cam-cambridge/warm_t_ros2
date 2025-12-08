@@ -8,7 +8,8 @@ from launch.actions import ExecuteProcess, GroupAction
 
 
 def generate_launch_description():
-    rosbag_path = "/workspaces/vscode_ros2_workspace/data/my_landmark_bag"
+    ros_distro = os.environ.get('ROS_DISTRO', 'humble')
+    rosbag_path = f"/workspaces/vscode_ros2_workspace/data/my_landmark_bag_{ros_distro}"
     rosbag_play = ExecuteProcess(
         cmd=['ros2', 'bag', 'play', rosbag_path, '--loop'],
         output='screen',
