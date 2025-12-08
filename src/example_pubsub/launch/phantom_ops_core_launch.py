@@ -4,7 +4,8 @@ from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import FrontendLaunchDescriptionSource
 from ament_index_python.packages import get_package_share_directory
 import os
-from launch.actions import ExecuteProcess, GroupAction
+from launch.actions import ExecuteProcess
+from launch.substitutions import Command
 
 # include an XML launch file from another package (adjust package/name as needed)
 _xml_launch_path = os.path.join(
@@ -47,15 +48,13 @@ def generate_launch_description():
     )
 
     urdf = "/workspaces/vscode_ros2_workspace/src/panda_description/description/models/panda/panda.urdf"
-    with open(urdf, 'r') as infp:
-        robot_desc = infp.read()
     robot_state_publisher_node = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
         name='robot_state_publisher',
         output='screen',
         emulate_tty=True,
-        parameters=[{'robot_description': robot_desc}],
+        parameters=[{'robot_description': Command(['xacro ', urdf])}],
     )
 
     filter_node = Node(
@@ -67,7 +66,7 @@ def generate_launch_description():
     )
 
     fn = 'src/virtual_model_controller/resource/ros2_working_example.jl'
-    fn = "src/virtual_model_controller/resource/ros2_example_with_virtual_robot.jl"
+    # fn = "src/virtual_model_controller/resource/ros2_example_with_virtual_robot.jl"
     julia_process = ExecuteProcess(
         cmd=["julia", fn],
         output='screen',
