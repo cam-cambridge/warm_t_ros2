@@ -105,8 +105,8 @@ RUN cd /tmp && \
     tar -xvf julia-1.11.0-linux-x86_64.tar.gz && \
     mv julia-1.11.0 /opt/ && \
     ln -s /opt/julia-1.11.0/bin/julia /usr/local/bin/julia
-# RUN curl -fsSL https://install.julialang.org | sh -s -- -y
-# RUN juliaup add release
+ENV JULIA_DEPOT_PATH=/usr/local/julia_depot
+RUN mkdir -p $JULIA_DEPOT_PATH && chmod -R 777 $JULIA_DEPOT_PATH
 RUN julia -e 'using Pkg; Pkg.add(["PythonCall","StaticArrays","VMRobotControl","FileIO","MeshIO"])'
 
 # Set up auto-source of workspace for ros
