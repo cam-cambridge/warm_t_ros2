@@ -73,8 +73,8 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
-    fn = 'src/virtual_model_controller/resource/ros2_working_example.jl'
-    # fn = "src/virtual_model_controller/resource/ros2_example_with_virtual_robot.jl"
+    # fn = 'src/virtual_model_controller/resource/ros2_working_example.jl'
+    fn = "src/virtual_model_controller/resource/ros2_example_with_virtual_robot.jl"
     julia_process = ExecuteProcess(
         cmd=["julia", fn],
         output='screen',
