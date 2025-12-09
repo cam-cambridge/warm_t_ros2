@@ -73,6 +73,7 @@ RUN apt-get update \
    ros-${ROS_DISTRO}-foxglove-bridge \
    ros-${ROS_DISTRO}-ros-gz \
    ros-${ROS_DISTRO}-urdfdom-py \
+   ros-${ROS_DISTRO}-rosbag2-storage-mcap \
    tightvncserver \
    xfce4 \
    xfce4-goodies \
