@@ -301,6 +301,9 @@ function target_callback(pymsg, target_channel::Channel{Vector{Float64}})
         # 3. Pre-allocate the 14-element array
         target_array = Vector{Float64}(undef, 3)
         target_array .= target
+        if isready(target_channel)
+            take!(target_channel)
+        end
         put!(target_channel, target_array)
 
     catch e
