@@ -65,6 +65,14 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    retarget_node = Node(
+        package='phantom_ops_retarget',
+        executable='phantom_ops_retarget_node',
+        name='phantom_ops_retarget_node',
+        output='screen',
+        emulate_tty=True,
+    )
+
     fn = 'src/virtual_model_controller/resource/ros2_working_example.jl'
     # fn = "src/virtual_model_controller/resource/ros2_example_with_virtual_robot.jl"
     julia_process = ExecuteProcess(
@@ -79,6 +87,7 @@ def generate_launch_description():
         receiver_node,
         julia_process,
         filter_node,
+        retarget_node,
         joint_state_spoofer_node,
         static_transform_publisher_node,
         IncludeLaunchDescription(
