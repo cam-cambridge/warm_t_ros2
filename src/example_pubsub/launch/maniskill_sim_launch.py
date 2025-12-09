@@ -12,7 +12,7 @@ def make_sim_node(context):
     remapping = []
     if sim_control_mode == "pd_joint_pos":
         remapping = [
-            ('/position_command', '/NS_1/julia_position_controller/joint_states'),
+            ('/position_command', '/NS_1/julia_torque_controller/joint_states'),
         ]
     elif sim_control_mode == "pd_joint_vel":
         remapping = [
