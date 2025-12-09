@@ -18,6 +18,21 @@ from urdf_parser_py.urdf import URDF
 
 
 class PhantomOpsRetarget(Node):
+    LEFT_ARM_POSE_INDEX = [
+        23, 11, 13, 15, 17, 19, 21
+    ]
+    RIGHT_ARM_POSE_INDEX = [
+        x + 1 for x in LEFT_ARM_POSE_INDEX
+    ]
+    ALL_POSE_INDEX = LEFT_ARM_POSE_INDEX + RIGHT_ARM_POSE_INDEX
+    LEFT_ARM_LINKAGES = [
+        (23, 11), (11, 13), (13, 15), (15, 17), (17, 19), (19, 15), (15, 21)
+    ]
+    RIGHT_ARM_LINKAGES = [
+        (x + 1, y + 1) for (x, y) in LEFT_ARM_LINKAGES
+    ]
+    BODY_LINKAGES = [(23, 24), (11, 12)]
+
     def __init__(self):
         super().__init__('phantom_ops_retarget')
         qos = QoSProfile(depth=10)
@@ -25,7 +40,10 @@ class PhantomOpsRetarget(Node):
         self.sub = self.create_subscription(
             PoseArray, 'landmark_array', self._cb_landmarks, qos)
         # publishes a PointCloud message containing the 3D points
-        self.pub = self.create_publisher(PoseArray, 'retarget_points', qos)
+        self.pub_left = self.create_publisher(
+            PoseArray, 'retarget_points_left', qos)
+        self.pub_right = self.create_publisher(
+            PoseArray, 'retarget_points_right', qos)
         self.marker_pub = self.create_publisher(
             MarkerArray, 'retarget_marker', qos)
         self.get_logger().info('phantom_ops_retarget node started; listening on "landmark_array"')
@@ -73,9 +91,21 @@ class PhantomOpsRetarget(Node):
                 'Robot arm length not yet known; cannot retarget landmarks.')
             return
 
-        len_poses = len(msg.poses)
-        left_arm_poses = msg.poses[:len_poses//2]
-        right_arm_poses = msg.poses[len_poses//2:]
+        left_hip_landmark = msg.poses[23]
+        right_hip_landmark = msg.poses[24]
+
+        def recentre_landmark(landmark: Pose, base: Pose) -> Pose:
+            new_landmark = deepcopy(landmark)
+            new_landmark.position.x -= base.position.x
+            new_landmark.position.y -= base.position.y
+            new_landmark.position.z -= base.position.z
+            return new_landmark
+
+        # everything is relative to hip positions
+        left_arm_poses = [recentre_landmark(
+            msg.poses[i], left_hip_landmark) for i in self.LEFT_ARM_POSE_INDEX]
+        right_arm_poses = [recentre_landmark(
+            msg.poses[i], right_hip_landmark) for i in self.RIGHT_ARM_POSE_INDEX]
 
         left_arm_xyz = np.array(
             [[pose.position.x, pose.position.y, pose.position.z] for pose in left_arm_poses])
@@ -86,59 +116,105 @@ class PhantomOpsRetarget(Node):
         right_arm_length = np.sum(np.linalg.norm(
             right_arm_xyz[1:] - right_arm_xyz[:-1], axis=1))
 
-        left_arm_length_scale_factor = self.robot_arm_length / \
-            left_arm_length if left_arm_length > 0 else 1.0
-        right_arm_length_scale_factor = self.robot_arm_length / \
-            right_arm_length if right_arm_length > 0 else 1.0
-        self.get_logger().info(
-            f'Left arm length: {left_arm_length} meters, scale factor: {left_arm_length_scale_factor}')
-        self.get_logger().info(
-            f'Right arm length: {right_arm_length} meters, scale factor: {right_arm_length_scale_factor}')
+        left_arm_length_scale_factor = (self.robot_arm_length /
+                                        left_arm_length) if left_arm_length > 0 else 1.0
+        right_arm_length_scale_factor = (self.robot_arm_length /
+                                         right_arm_length) if right_arm_length > 0 else 1.0
+        # self.get_logger().info(
+        #     f'Left arm length: {left_arm_length} meters, scale factor: {left_arm_length_scale_factor}')
+        # self.get_logger().info(
+        #     f'Right arm length: {right_arm_length} meters, scale factor: {right_arm_length_scale_factor}')
 
-        retarget_msg = PoseArray()
-        retarget_msg.header = msg.header
-        new_poses = []
+        def _scale_and_recalc_world(arm_poses, scale_factor):
+            new_poses = []
 
-        def _scale_and_recalc_world(arm_poses, arm_xyz, scale_factor):
-            if len(arm_poses) == 0 or len(arm_xyz) == 0:
+            if len(arm_poses) == 0:
                 return
-            hip_pos = arm_xyz[0]
-            for pose, point in zip(arm_poses, arm_xyz):
+            for pose in arm_poses:
                 new_pose = deepcopy(pose)
-                rel = np.array(point) - np.array(hip_pos)
-                scaled_rel = rel * float(scale_factor)
-                new_world = np.array(hip_pos) + scaled_rel
-                new_pose.position.x = float(new_world[0])
-                new_pose.position.y = float(new_world[1])
-                new_pose.position.z = float(new_world[2])
+                new_pose.position.x = new_pose.position.x * scale_factor
+                new_pose.position.y = new_pose.position.y * scale_factor
+                new_pose.position.z = new_pose.position.z * scale_factor
                 new_poses.append(new_pose)
 
-        _scale_and_recalc_world(
-            left_arm_poses, left_arm_xyz, left_arm_length_scale_factor)
-        _scale_and_recalc_world(
-            right_arm_poses, right_arm_xyz, right_arm_length_scale_factor)
+            return new_poses
 
-        retarget_msg.poses = new_poses
-        self.pub.publish(retarget_msg)
-        self.get_logger().info(f'Published {len(new_poses)} retargeted poses')
+        left_new_poses = _scale_and_recalc_world(
+            left_arm_poses, left_arm_length_scale_factor)
+        right_new_poses = _scale_and_recalc_world(
+            right_arm_poses, right_arm_length_scale_factor)
 
-        marker_array = pose_array_to_marker_array(retarget_msg)
+        left_retarget_msg = PoseArray()
+        left_retarget_msg.header = msg.header
+        left_retarget_msg.header.frame_id = "camera_frame"
+        left_retarget_msg.header.stamp = self.get_clock().now().to_msg()
+        left_retarget_msg.poses = left_new_poses
+        self.pub_left.publish(left_retarget_msg)
+        # self.get_logger().info(
+        #     f'Published left hand {len(left_new_poses)} retargeted poses')
+        marker_array = pose_array_to_marker_array(left_retarget_msg, ns='left_hand')
         self.marker_pub.publish(marker_array)
-        self.get_logger().info('Published retargeted marker array')
+
+        right_retarget_msg = PoseArray()
+        right_retarget_msg.header = msg.header
+        right_retarget_msg.header.frame_id = "camera_frame"
+        right_retarget_msg.header.stamp = self.get_clock().now().to_msg()
+        right_retarget_msg.poses = right_new_poses
+        self.pub_right.publish(right_retarget_msg)
+        # self.get_logger().info(
+        #     f'Published right hand {len(right_new_poses)} retargeted poses')
+        marker_array = pose_array_to_marker_array(
+            right_retarget_msg, ns='right_hand')
+        self.marker_pub.publish(marker_array)
+
+        kept = left_new_poses + right_new_poses
+        marker_array = MarkerArray()
+        for linkage in self.LEFT_ARM_LINKAGES + self.RIGHT_ARM_LINKAGES + self.BODY_LINKAGES:
+            m_line = Marker()
+            m_line.header.frame_id = "camera_frame"
+            m_line.header.stamp = self.get_clock().now().to_msg()
+            m_line.ns = "filtered_landmark_linkages"
+            m_line.id = linkage[0] * 100 + linkage[1]  # unique id
+            m_line.type = Marker.LINE_STRIP
+            m_line.action = Marker.ADD
+            m_line.scale.x = 0.02  # line width
+            m_line.color.r = 1.0
+            m_line.color.g = 1.0
+            m_line.color.b = 0.0
+            m_line.color.a = 0.8
+            m_line.lifetime = rclpy.duration.Duration(seconds=5).to_msg()
+            p_start = kept[self.ALL_POSE_INDEX.index(
+                linkage[0])]
+            p_end = kept[self.ALL_POSE_INDEX.index(
+                linkage[1])]
+            m_line.points = [p_start.position, p_end.position]
+
+            marker_array.markers.append(m_line)
+
+        self.marker_pub.publish(marker_array)
 
 
-def pose_array_to_marker_array(pose_array: PoseArray) -> MarkerArray:
+def pose_array_to_marker_array(pose_array: PoseArray, ns: str) -> MarkerArray:
     marker = Marker()
     marker.header = pose_array.header
+    marker.header.frame_id = "camera_frame"
+    marker.header.stamp = rclpy.clock.Clock().now().to_msg()
     marker.type = Marker.SPHERE_LIST
     marker.action = Marker.ADD
-    marker.scale.x = 0.02  # sphere diameter
-    marker.scale.y = 0.02
-    marker.scale.z = 0.02
+    marker.scale.x = 0.05  # sphere diameter
+    marker.scale.y = 0.05
+    marker.scale.z = 0.05
     marker.color.a = 1.0  # fully opaque
-    marker.color.r = 0.0
-    marker.color.g = 1.0
-    marker.color.b = 0.0
+    if ns == 'left_hand':
+        marker.color.r = 1.0
+        marker.color.g = 0.0
+        marker.color.b = 0.0
+    else:
+        marker.color.r = 0.0
+        marker.color.g = 1.0
+        marker.color.b = 0.0
+    marker.id = 0
+    marker.ns = ns
 
     for pose in pose_array.poses:
         point = Point()

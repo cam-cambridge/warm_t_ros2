@@ -38,7 +38,8 @@ class Broadcaster(Node):
 
             landmark_array_msg = PoseArray()
             ma = MarkerArray()
-            landmark_array_msg.header.frame_id = "world"
+            landmark_array_msg.header.frame_id = "camera_frame"
+            landmark_array_msg.header.stamp = self.get_clock().now().to_msg()
             for idx, lm in enumerate(landmarks):
                 self.get_logger().debug(f'Processing landmark entry: {lm}')
                 try:
@@ -49,7 +50,7 @@ class Broadcaster(Node):
                     landmark_array_msg.poses.append(p)
 
                     m = Marker()
-                    m.header.frame_id = "world"
+                    m.header.frame_id = "camera_frame"
                     m.header.stamp = self.get_clock().now().to_msg()
                     m.ns = "landmarks"
                     m.id = idx
