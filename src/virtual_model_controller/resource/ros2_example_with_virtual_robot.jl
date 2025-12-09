@@ -59,44 +59,39 @@ cfg = URDFParserConfig(;suppress_warnings=true) # This is just to hide warnings 
 module_path = joinpath(splitpath(splitdir(pathof(VMRobotControl))[1])[1:end-1])
 robot = parseURDF(joinpath(module_path, "URDFs/franka_description/urdfs/fr3.urdf"), cfg)
 
+add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
+
+joint_limits = cfg.joint_limits
 for i in 1:7
+    limits = joint_limits["fr3_joint$i"]
     add_coordinate!(robot, JointSubspace("fr3_joint$i"); id="J$i")
-    add_component!(robot, LinearDamper(0.1, "J$i"); id="Joint damper $i")
+    add_component!(robot, TanhDamper(1.0, 0.1, "J$i"); id="Joint damper $i")
+    add_deadzone_springs!(robot, 30.0, (limits.lower + 0.1, limits.upper - 0.1), "J$i")
 end
+
 add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.0, 0.0, 0.0)); id="TCP position")
 
 vm_robot = deepcopy(robot)
-
-comps = components(vm_robot)
-keys_to_replace = [id for (id, comp) in comps if comp isa PointMass]
-for id in keys_to_replace
-    pm = comps[id]
-    inerter_to_add = LinearInerter(pm.mass/50, pm.coord)
-    delete!(comps, id)
-    add_component!(vm_robot, inerter_to_add; id=id)
-end
-
-add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
 
 vms = VirtualMechanismSystem("franka_impedance_control", robot, vm_robot)
 vm = vms.virtual_mechanism
 root = root_frame(vms.robot)
 
 # We will now update this "Target position" from a ROS topic
-add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.4, 0.0, 0.2))); id="Target position")
+add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.4, 0.0, 0.4))); id="Target position")
 add_coordinate!(vms, CoordDifference(".robot.TCP position", "Target position"); id="Position error")
 
 K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-add_component!(vms, TanhSpring("Position error"; max_force=0.00001, stiffness=100.0); id="Linear Spring")
+add_component!(vms, TanhSpring("Position error"; max_force=20.0, stiffness=1000.0); id="Linear Spring")
 D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
 add_component!(vms, LinearDamper(10.0, "Position error"); id="Linear Damper")
 
 add_coordinate!(vms, CoordDifference(".virtual_mechanism.TCP position", "Target position"); id="Virtual position error")
 
 K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-add_component!(vms, TanhSpring("Virtual position error"; max_force=0.00001, stiffness=100.0); id="Virtual linear Spring")
+add_component!(vms, TanhSpring("Virtual position error"; max_force=50.0, stiffness=3000.0); id="Virtual linear Spring")
 D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
-add_component!(vms, LinearDamper(10.0, "Virtual position error"); id="Virtual linear Damper")
+add_component!(vms, LinearDamper(30.0, "Virtual position error"); id="Virtual linear Damper")
 
 
 # --- Control Logic Functions ---
@@ -122,7 +117,7 @@ function f_control(cache, t, args, dt)
         cache[target_position].coord_data.val[] = SVector(new_target[1], new_target[2], new_target[3])
     end
     # print("Current TCP position: ", configuration(cache, tcp_position), "\n")
-    println(_generalized_force!(virtual_mechanism_cache(cache)))
+    # println(_generalized_force!(virtual_mechanism_cache(cache)))
 end
 
 
@@ -132,7 +127,7 @@ function ros_vm_controller(
         gravity=VMRobotControl.DEFAULT_GRAVITY,
         f_setup=VMRobotControl.DEFAULT_F_SETUP,
         f_control=VMRobotControl.DEFAULT_F_CONTROL,
-        E_max=30.0,
+        E_max=100.0,
     )
 
     rclpy.init()
@@ -217,7 +212,6 @@ function ros_vm_controller(
                 # println("before")
                 # println(configuration(control_cache, vm_coords_ids[2]))
                 desired_torques = control_step!(control_cache, t, qʳ, q̇ʳ) # Get desired_torques
-                println()
                 # println("after")
                 # println(configuration(control_cache, vm_coords_ids[2]))
 
@@ -230,7 +224,7 @@ function ros_vm_controller(
                     desired_states[i] = configuration(control_cache, vm_coords_ids[i])[1]
                     desired_states[i+NDOF] = velocity(control_cache, vm_coords_ids[i])[1]
                 end
-                println("At time $t, desired states: ", desired_states, "\n")
+                # println("At time $t, desired states: ", desired_states, "\n")
 
                 joint_state_msg = JointState()
 
@@ -251,20 +245,21 @@ function ros_vm_controller(
         (E = stored_energy(control_cache)) > E_max && error("Initial stored energy exceeds $(E_max)J, was $(E)J")
 
         t = 0.0
-        dt = 0.1 # Control loop time step
+        dt = 0.002 # Control loop time step
         print("Starting main control loop...\n")
         # --- YOUR MAIN CONTROLLER LOOP (Consumer) ---
         while !istaskdone(ros_task)
             control_func!(t, dt)
             t = t + dt
-            print(t)
         end
     catch e
-        if e isa InterruptException
-            println("\nCaught Interrupt. Shutting down...")
-        else
-            rethrow(e)
-        end
+        println("Exception caught in main loop:")
+        showerror(stdout, e)
+        # if e isa InterruptException
+        #     println("\nCaught Interrupt. Shutting down...")
+        # else
+        #     rethrow(e)
+        # end
     finally
         # Cleanup
         println("Destroying node and shutting down rclpy.")
@@ -331,8 +326,10 @@ function target_callback(pymsg, target_channel::Channel{Vector{Float64}})
         # 3. Pre-allocate the 14-element array
         target_array = Vector{Float64}(undef, 3)
         target_array .= target
+        if isready(target_channel)
+            take!(target_channel)
+        end
         put!(target_channel, target_array)
-
     catch e
         println("Error in callback while creating array:")
         showerror(stdout, e)
@@ -341,4 +338,4 @@ end
 
 cvms = compile(vms)
 qᵛ = [0.0, pi/4, 0.0, -pi/4, 0.0, 0.0, 0.0]
-ros_vm_controller(cvms, qᵛ; f_control, f_setup, E_max=30.0)
+ros_vm_controller(cvms, qᵛ; f_control, f_setup, E_max=100.0)
