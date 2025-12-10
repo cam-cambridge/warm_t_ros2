@@ -65,8 +65,8 @@ joint_limits = cfg.joint_limits
 for i in 1:7
     limits = joint_limits["fr3_joint$i"]
     add_coordinate!(robot, JointSubspace("fr3_joint$i"); id="J$i")
-    add_component!(robot, TanhDamper(1.0, 0.1, "J$i"); id="Joint damper $i")
-    add_deadzone_springs!(robot, 30.0, (limits.lower + 0.1, limits.upper - 0.1), "J$i")
+    add_component!(robot, TanhDamper(0.5, 0.5, "J$i"); id="Joint damper $i")
+    add_deadzone_springs!(robot, 20.0, (limits.lower + 0.1, limits.upper - 0.1), "J$i")
 end
 
 add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.0, 0.0, 0.0)); id="TCP position")
@@ -89,9 +89,9 @@ add_component!(vms, LinearDamper(10.0, "Position error"); id="Linear Damper")
 add_coordinate!(vms, CoordDifference(".virtual_mechanism.TCP position", "Target position"); id="Virtual position error")
 
 K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-add_component!(vms, TanhSpring("Virtual position error"; max_force=50.0, stiffness=3000.0); id="Virtual linear Spring")
+add_component!(vms, TanhSpring("Virtual position error"; max_force=20.0, stiffness=3000.0); id="Virtual linear Spring")
 D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
-add_component!(vms, LinearDamper(30.0, "Virtual position error"); id="Virtual linear Damper")
+add_component!(vms, LinearDamper(20.0, "Virtual position error"); id="Virtual linear Damper")
 
 
 # --- Control Logic Functions ---
@@ -134,7 +134,7 @@ function ros_vm_controller(
     node = nothing
 
     try
-        node = Node("my_julia_subscriber_async")
+        node = Node("virtual_model_controller_node")
 
         torque_topic = "/NS_1/julia_torque_controller/external_torques"
         torque_publisher = node.create_publisher(
