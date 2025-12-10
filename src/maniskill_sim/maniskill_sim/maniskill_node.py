@@ -4,6 +4,7 @@ from rclpy.qos import QoSProfile
 
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Float32MultiArray, Float64MultiArray
+from std_srvs.srv import Empty
 
 import numpy as np
 import time
@@ -82,8 +83,24 @@ class ManiSkillBridge(Node):
 
         self.get_logger().info('Initializing ManiSkill environment...')
         self.env = self._make_env()
+        self.env.reset()
+        self._publish_joint_state()
         if self.env is None:
             self.get_logger().error('Could not create ManiSkill environment.')
+
+        self.env_reset_server = self.create_service(
+            Empty, 'reset_env', self.reset_env_callback)
+
+        self.action_count = 0
+
+    def reset_env_callback(self, request, response):
+        if self.env is not None:
+            self.env.reset()
+            self._publish_joint_state()
+            self.get_logger().info('Environment reset.')
+        else:
+            self.get_logger().warning('Environment not initialized; cannot reset.')
+        return response
 
     def _make_env(self):
         # Try common creation patterns for ManiSkill envs
@@ -94,8 +111,9 @@ class ManiSkillBridge(Node):
                 control_mode=self.control_mode,
                 render_mode="rgb_array",  # For rendering observations
                 num_envs=1,  # Number of parallel environments
+                # Simulation and control frequencies
+                sim_config={"sim_freq": 200, "control_freq": 100},
             )
-            env.reset()
             return env
         except Exception as e:
             self.get_logger().warning(f'gym.make failed: {e}')
@@ -112,15 +130,15 @@ class ManiSkillBridge(Node):
         try:
             arr = np.array(msg.position, dtype=np.float32)
             self.pending_action = arr
+            self._apply_action()
             # self.get_logger().debug(f'Received action of length {len(arr)}')
         except Exception as e:
             self.get_logger().error(f'Failed to parse action message: {e}')
 
-    def _timer_cb(self):
+    def _apply_action(self):
         # If pending action present, step environment
         if self.env is None:
             return
-
         try:
             if self.pending_action is not None:
                 action = np.array(list(self.pending_action) + [0])
@@ -133,40 +151,50 @@ class ManiSkillBridge(Node):
             self.action_pub.publish(Float32MultiArray(data=action))
             obs, reward, terminated, done, info = self.env.step(action)
 
-            # publish joint state (try to get joint positions if env provides)
-            js = JointState()
-            js.header.stamp = self.get_clock().now().to_msg()
-            js.position = obs["agent"]["qpos"].cpu().numpy().tolist()[0]
-            js.name = [f'panda_joint{i}' for i in range(7)]
-            js.name.append('panda_finger_joint1')
-            js.name.append('panda_finger_joint2')
-            js.velocity = obs["agent"]["qvel"].cpu().numpy().tolist()[0]
-            self.joint_pub.publish(js)
-            self.last_joint_state = js
+            self.action_count += 1
 
-            # publish rendered image
-            try:
-                # many environments support render(mode='rgb_array')
-                img = None
-                try:
-                    img = self.env.render(mode='rgb_array')
-                except TypeError:
-                    img = self.env.render()
-                if img is not None:
-                    img_msg = numpy_to_image_msg(
-                        np.asarray(img.cpu().numpy()[0]))
-                    if img_msg is not None:
-                        img_msg.header.stamp = self.get_clock().now().to_msg()
-                        self.image_pub.publish(img_msg)
-                else:
-                    self.get_logger().debug('No image returned from render()')
-
-            except Exception as e:
-                # don't spam logs
-                self.get_logger().debug(f'Image publish failed: {e}')
-
+            self._publish_joint_state()
         except Exception as e:
-            self.get_logger().error(f'Error in timer callback: {e}')
+            self.get_logger().error(f'Error in _apply_action: {e}')
+
+    def _publish_joint_state(self):
+        obs = self.env.get_obs()
+        # publish joint state (try to get joint positions if env provides)
+        js = JointState()
+        js.header.stamp = self.get_clock().now().to_msg()
+        js.position = obs["agent"]["qpos"].cpu().numpy().tolist()[0]
+        js.name = [f'panda_joint{i+1}' for i in range(7)]
+        js.name.append('panda_finger_joint1')
+        js.name.append('panda_finger_joint2')
+        js.velocity = obs["agent"]["qvel"].cpu().numpy().tolist()[0]
+        self.joint_pub.publish(js)
+
+    def _timer_cb(self):
+        # self.last_joint_state = js
+        # publish rendered image
+        try:
+            # many environments support render(mode='rgb_array')
+            img = None
+            try:
+                img = self.env.render(mode='rgb_array')
+            except TypeError:
+                img = self.env.render()
+            if img is not None:
+                img_msg = numpy_to_image_msg(
+                    np.asarray(img.cpu().numpy()[0]))
+                if img_msg is not None:
+                    img_msg.header.stamp = self.get_clock().now().to_msg()
+                    self.image_pub.publish(img_msg)
+            else:
+                self.get_logger().debug('No image returned from render()')
+
+            if self.action_count == 0:
+                self._publish_joint_state()
+            else:
+                self.action_count = 0
+        except Exception as e:
+            # don't spam logs
+            self.get_logger().debug(f'Image publish failed: {e}')
 
 
 def main(args=None):
