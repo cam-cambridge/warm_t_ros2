@@ -37,7 +37,7 @@ class JointStateSpoofer(Node):
     def map_name(self, name: str) -> str:
         joint_number = int(name[-1])
         if "finger" not in name:
-            name = "fr3_joint" + str(joint_number+1)
+            name = "fr3_joint" + str(joint_number)
         return name
 
     def callback(self, msg: JointState):
