@@ -73,9 +73,9 @@ class Broadcaster(Node):
             # publish the message
             self.publisher_.publish(landmark_array_msg)
             self.marker_publisher.publish(ma)
-            self.get_logger().info(
-                f'Published PoseArray message with {len(landmark_array_msg.poses)} poses'
-            )
+            # self.get_logger().info(
+            #     f'Published PoseArray message with {len(landmark_array_msg.poses)} poses'
+            # )
 
             return JSONResponse(
                 status_code=200,
@@ -143,7 +143,7 @@ class Broadcaster(Node):
     def _run_uvicorn(self, host, port):
         # uvicorn.run is blocking; run it in this thread
         try:
-            uvicorn.run(self.app, host=host, port=port, log_level='debug')
+            uvicorn.run(self.app, host=host, port=port, log_level='info')
         except Exception as e:
             self.get_logger().error(f'HTTP server failed: {e}')
 
