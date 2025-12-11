@@ -13,3 +13,18 @@ repositories:
     type: git
     url: https://github.com/frankarobotics/franka_description.git
     version: humble
+
+  mocap4r2:
+    type: git
+    url: https://github.com/MOCAP4ROS2-Project/mocap4r2.git
+    version: 078b202
+
+  mocap_msgs:
+    type: git
+    url: https://github.com/omaar97/mocap4r2_msgs.git
+    version: "phantomops/optitrack_mod"
+
+  mocap4ros2_optitrack:
+    type: git
+    url: https://github.com/omaar97/mocap4ros2_optitrack.git
+    version: "phantomops/optitrack_mod"
