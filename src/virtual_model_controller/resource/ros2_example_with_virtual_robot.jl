@@ -82,14 +82,14 @@ add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.4, 0.0, 0.4))); id="Target pos
 add_coordinate!(vms, CoordDifference(".robot.TCP position", "Target position"); id="Position error")
 
 K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-add_component!(vms, TanhSpring("Position error"; max_force=20.0, stiffness=1000.0); id="Linear Spring")
+add_component!(vms, TanhSpring("Position error"; max_force=50.0, stiffness=1000.0); id="Linear Spring")
 D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
 add_component!(vms, LinearDamper(10.0, "Position error"); id="Linear Damper")
 
 add_coordinate!(vms, CoordDifference(".virtual_mechanism.TCP position", "Target position"); id="Virtual position error")
 
 K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-add_component!(vms, TanhSpring("Virtual position error"; max_force=20.0, stiffness=3000.0); id="Virtual linear Spring")
+add_component!(vms, TanhSpring("Virtual position error"; max_force=50.0, stiffness=3000.0); id="Virtual linear Spring")
 D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
 add_component!(vms, LinearDamper(20.0, "Virtual position error"); id="Virtual linear Damper")
 
