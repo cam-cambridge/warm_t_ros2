@@ -213,9 +213,9 @@ class PhantomOpsRetarget(Node):
 
         # calculate cumulative length of each arm
         left_arm_xyz = np.array(
-            [[pose.position.x, pose.position.y, pose.position.z] for pose in left_arm_poses])
+            [[pose.position.x, pose.position.y, pose.position.z] for pose in left_arm_poses[:-2]])
         right_arm_xyz = np.array(
-            [[pose.position.x, pose.position.y, pose.position.z] for pose in right_arm_poses])
+            [[pose.position.x, pose.position.y, pose.position.z] for pose in right_arm_poses[:-2]])
         left_arm_length = np.sum(np.linalg.norm(
             left_arm_xyz[1:] - left_arm_xyz[:-1], axis=1))
         right_arm_length = np.sum(np.linalg.norm(
