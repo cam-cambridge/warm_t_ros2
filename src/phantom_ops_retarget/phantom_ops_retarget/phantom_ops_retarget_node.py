@@ -47,8 +47,6 @@ def scale_pos(arm_poses, scale_factor):
 def pose_array_to_marker_array(pose_array: PoseArray, ns: str) -> MarkerArray:
     marker = Marker()
     marker.header = pose_array.header
-    marker.header.frame_id = "camera_frame"
-    marker.header.stamp = rclpy.clock.Clock().now().to_msg()
     marker.type = Marker.SPHERE_LIST
     marker.action = Marker.ADD
     marker.scale.x = 0.05  # sphere diameter
@@ -154,10 +152,9 @@ class PhantomOpsRetarget(Node):
         self.get_logger().info(
             f'Calculated arm length: {self.robot_arm_length} meters')
 
-    def _publish_pos(self, poses, side: str):
+    def _publish_pos(self, poses, header, side: str):
         pose_array_msg = PoseArray()
-        pose_array_msg.header.frame_id = "camera_frame"
-        pose_array_msg.header.stamp = self.get_clock().now().to_msg()
+        pose_array_msg.header = header
         pose_array_msg.poses = poses
 
         if side == 'left':
@@ -178,8 +175,7 @@ class PhantomOpsRetarget(Node):
         # visualize linkages as lines
         for linkage in arm_linkages:
             m_line = Marker()
-            m_line.header.frame_id = "camera_frame"
-            m_line.header.stamp = self.get_clock().now().to_msg()
+            m_line.header = header
             m_line.ns = "filtered_landmark_linkages"
             m_line.id = linkage[0] * 100 + linkage[1]  # unique id
             m_line.type = Marker.LINE_STRIP
@@ -240,17 +236,17 @@ class PhantomOpsRetarget(Node):
         right_new_poses = scale_pos(
             right_arm_poses, right_arm_length_scale_factor)
 
-        self._publish_pos(left_new_poses, side='left')
-        self._publish_pos(right_new_poses, side='right')
+        self._publish_pos(left_new_poses, msg.header, side='left')
+        self._publish_pos(right_new_poses, msg.header, side='right')
 
         # publish right hand wrist pos to /target_from_ros
         right_wrist_pos_index = self.RIGHT_ARM_POSE_INDEX.index(self.RIGHT_WRIST_INDEX)
         right_wrist_pos = right_new_poses[right_wrist_pos_index]
         # Transform wrist position from camera frame to world frame using tf
         try:
-            transform = self.tf_buffer.lookup_transform('world', 'camera_frame', rclpy.time.Time())
+            transform = self.tf_buffer.lookup_transform('world', msg.header.frame_id, rclpy.time.Time())
             right_wrist_pos = tf2_geometry_msgs.do_transform_point(
-                PointStamped(header=Header(frame_id='camera_frame'), point=right_wrist_pos.position),
+                PointStamped(header=Header(frame_id=msg.header.frame_id), point=right_wrist_pos.position),
                 transform
             ).point
             msg = Float64MultiArray()
