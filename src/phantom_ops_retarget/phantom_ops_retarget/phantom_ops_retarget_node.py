@@ -8,6 +8,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from std_msgs.msg import String, Header
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from std_msgs.msg import Float64MultiArray
+from std_srvs.srv import Trigger
 
 import numpy as np
 
@@ -19,6 +20,7 @@ from urdf_parser_py.urdf import URDF
 from tf2_ros import Buffer, TransformListener
 import tf2_ros
 import tf2_geometry_msgs
+
 
 def relative_pos(pose: Pose, base: Pose) -> Pose:
     """Calculate the pose of 'pose' relative to 'base'."""
@@ -126,14 +128,28 @@ class PhantomOpsRetarget(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
+        self.teleop_gate_srv = self.create_service(
+            Trigger,
+            'teleop_toggle',
+            self.teleop_gate_callback
+        )
+        self.teleop_gate = False
+
+    def teleop_gate_callback(self, request, response):
+        new_state = "opened" if not self.teleop_gate else "closed"
+        self.get_logger().info(f'Teleop gate {new_state}.')
+        self.teleop_gate = not self.teleop_gate
+
+        response.success = True
+        response.message = f"Teleop gate {new_state}"
+        return response
+
     def urdf_callback(self, msg: String):
         self.get_logger().info(f'Received URDF of length {len(msg.data)}')
         self.get_logger().debug(f'received data: {msg.data}')
 
         poses = []
-        for link_number in range(9):
-            link_name = f'panda_link{link_number}'
-
+        for link_name in [f'panda_link{link_number}' for link_number in range(9)] + ["end_effector_frame"]:
             urdf = URDF.from_xml_string(msg.data)
             self.get_logger().debug(f'urdf: {urdf}')
             self.get_logger().debug(
@@ -240,21 +256,27 @@ class PhantomOpsRetarget(Node):
         self._publish_pos(right_new_poses, msg.header, side='right')
 
         # publish right hand wrist pos to /target_from_ros
-        right_wrist_pos_index = self.RIGHT_ARM_POSE_INDEX.index(self.RIGHT_WRIST_INDEX)
-        right_wrist_pos = right_new_poses[right_wrist_pos_index]
-        # Transform wrist position from camera frame to world frame using tf
-        try:
-            transform = self.tf_buffer.lookup_transform('world', msg.header.frame_id, rclpy.time.Time())
-            right_wrist_pos = tf2_geometry_msgs.do_transform_point(
-                PointStamped(header=Header(frame_id=msg.header.frame_id), point=right_wrist_pos.position),
-                transform
-            ).point
-            msg = Float64MultiArray()
-            msg.data = [right_wrist_pos.x, right_wrist_pos.y, right_wrist_pos.z]
-            self.target_pub.publish(msg)
-            # self.get_logger().info(f'Publishing right wrist position: {right_wrist_pos}')
-        except Exception as e:
-            self.get_logger().warn(f'Failed to transform wrist position: {e}')
+        if self.teleop_gate:
+            right_wrist_pos_index = self.RIGHT_ARM_POSE_INDEX.index(
+                self.RIGHT_WRIST_INDEX)
+            right_wrist_pos = right_new_poses[right_wrist_pos_index]
+            # Transform wrist position from camera frame to world frame using tf
+            try:
+                transform = self.tf_buffer.lookup_transform(
+                    'world', msg.header.frame_id, rclpy.time.Time())
+                right_wrist_pos = tf2_geometry_msgs.do_transform_point(
+                    PointStamped(header=Header(
+                        frame_id=msg.header.frame_id), point=right_wrist_pos.position),
+                    transform
+                ).point
+                msg = Float64MultiArray()
+                msg.data = [right_wrist_pos.x,
+                            right_wrist_pos.y, right_wrist_pos.z]
+                self.target_pub.publish(msg)
+                # self.get_logger().info(f'Publishing right wrist position: {right_wrist_pos}')
+            except Exception as e:
+                self.get_logger().warn(
+                    f'Failed to transform wrist position: {e}')
 
 
 def main(args=None):
