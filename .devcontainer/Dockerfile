@@ -157,4 +157,6 @@ ENV USER=ros
 RUN echo 'alias gs="git status"; \
 alias gd="git diff"; \
 alias gb="git branch"; \
-alias gca="git commit --amend"' >> /home/$USER/.bashrc
+alias gca="git commit --amend"; \
+alias gco="git checkout"; \
+alias gcp="git cherry-pick";' >> /home/$USER/.bashrc
