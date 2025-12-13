@@ -98,7 +98,10 @@ RUN pip3 install --no-cache-dir \
     fastapi \
     uvicorn \
     plotly \
-    nbformat
+    nbformat \
+    black \
+    isort \
+    pre-commit
 
 
 RUN cd /tmp && \

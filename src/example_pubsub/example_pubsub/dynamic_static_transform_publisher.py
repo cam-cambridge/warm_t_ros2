@@ -12,7 +12,6 @@ from example_msgs.srv import SetRotation
 
 
 class DynamicStaticTFPublisher(Node):
-
     def __init__(self):
         super().__init__("dynamic_static_tf_publisher")
 

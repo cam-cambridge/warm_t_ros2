@@ -4,6 +4,9 @@
         "--profile",
         "black"
     ],
+    "black-formatter.args": [
+        "-t=py310"
+    ],
     "editor.tabSize": 4,
     "editor.insertSpaces": true,
     "editor.detectIndentation": false,
