@@ -1,25 +1,31 @@
 {
-  "editor.tabSize": 4,
-  "editor.insertSpaces": true,
-  "editor.detectIndentation": false,
-  "files.trimTrailingWhitespace": true,
-  "files.insertFinalNewline": true,
-  "files.exclude": {
-    "**/build": true,
-    "**/install": true,
-    "**/log": true
-  },
-  "[python]": {
+    "editor.formatOnSave": true,
+    "isort.args": [
+        "--profile",
+        "black"
+    ],
     "editor.tabSize": 4,
-    "editor.insertSpaces": true
-  },
-  "[javascript]": {
-    "editor.tabSize": 4,
-    "editor.insertSpaces": true
-  }
-}
-{
-    "editor.tabSize": 8,
+    "editor.insertSpaces": true,
+    "editor.detectIndentation": false,
+    "files.trimTrailingWhitespace": true,
+    "files.insertFinalNewline": true,
+    "files.exclude": {
+        "**/build": true,
+        "**/install": true,
+        "**/log": true
+    },
+    "[python]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.defaultFormatter": "ms-python.black-formatter",
+        "editor.codeActionsOnSave": {
+            "source.organizeImports": true
+        },
+    },
+    "[javascript]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true
+    },
     "editor.rulers": [
         100
     ],
@@ -38,7 +44,9 @@
     // Environment file lets vscode find python files within workspace
     "python.envFile": "${workspaceFolder}/.env",
     // Use the system installed version of autopep8
-    "autopep8.args": ["--max-line-length=100"],
+    "autopep8.args": [
+        "--max-line-length=100"
+    ],
     "C_Cpp.default.intelliSenseMode": "linux-gcc-x86",
     "C_Cpp.formatting": "disabled",
     "uncrustify.configPath.linux": "/opt/ros/${env:ROS_DISTRO}/lib/ros_site_packages/ament_uncrustify/configuration/ament_code_style.cfg",

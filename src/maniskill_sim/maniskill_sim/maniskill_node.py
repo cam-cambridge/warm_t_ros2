@@ -1,18 +1,15 @@
+import time
+
+import gymnasium as gym
+import mani_skill.envs
+import numpy as np
 import rclpy
+from PIL import Image as PILImage
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
-
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Float32MultiArray, Float64MultiArray
 from std_srvs.srv import Empty
-
-import numpy as np
-import time
-
-import mani_skill.envs
-import gymnasium as gym
-
-from PIL import Image as PILImage
 
 
 def numpy_to_image_msg(img: np.ndarray) -> Image:
@@ -26,15 +23,15 @@ def numpy_to_image_msg(img: np.ndarray) -> Image:
     if img.ndim == 2:
         height, width = img.shape
         channels = 1
-        encoding = 'mono8'
+        encoding = "mono8"
     else:
         height, width, channels = img.shape
         if channels == 3:
-            encoding = 'rgb8'
+            encoding = "rgb8"
         elif channels == 4:
-            encoding = 'rgba8'
+            encoding = "rgba8"
         else:
-            encoding = 'rgb8'
+            encoding = "rgb8"
 
     msg = Image()
     msg.height = int(height)
@@ -50,46 +47,51 @@ def numpy_to_image_msg(img: np.ndarray) -> Image:
 
 class ManiSkillBridge(Node):
     def __init__(self):
-        super().__init__('maniskil_bridge')
+        super().__init__("maniskil_bridge")
         qos = QoSProfile(depth=10)
-        self.joint_pub = self.create_publisher(JointState, 'joint_states', qos)
-        self.image_pub = self.create_publisher(Image, 'camera/image_raw', qos)
+        self.joint_pub = self.create_publisher(JointState, "joint_states", qos)
+        self.image_pub = self.create_publisher(Image, "camera/image_raw", qos)
         # self.action_sub = self.create_subscription(
         #     Float32MultiArray, 'action', self.action_callback, qos)
 
         self.pos_command_sub = self.create_subscription(
-            JointState, 'position_command', self.position_command_callback, qos)
+            JointState, "position_command", self.position_command_callback, qos
+        )
 
         self.joint_torque_sub = self.create_subscription(
-            Float64MultiArray, 'joint_torque_command', self.joint_torque_callback, qos)
+            Float64MultiArray, "joint_torque_command", self.joint_torque_callback, qos
+        )
 
         self.action_pub = self.create_publisher(
-            Float32MultiArray, 'action_applied', qos)
+            Float32MultiArray, "action_applied", qos
+        )
 
         self.pending_action = None
 
         # publish at approx 10 Hz
         self.timer = self.create_timer(0.1, self._timer_cb)
-        print('ManiSkill bridge node initialized.')
+        print("ManiSkill bridge node initialized.")
 
         self.get_logger().set_level(rclpy.logging.LoggingSeverity.DEBUG)
         self.last_joint_state = JointState()
 
         # declare a string parameter "control_mode" with a default value
-        self.declare_parameter('control_mode', 'pd_joint_pos')
-        self.control_mode = self.get_parameter(
-            'control_mode').get_parameter_value().string_value
-        self.get_logger().info(f'control_mode parameter: {self.control_mode}')
+        self.declare_parameter("control_mode", "pd_joint_pos")
+        self.control_mode = (
+            self.get_parameter("control_mode").get_parameter_value().string_value
+        )
+        self.get_logger().info(f"control_mode parameter: {self.control_mode}")
 
-        self.get_logger().info('Initializing ManiSkill environment...')
+        self.get_logger().info("Initializing ManiSkill environment...")
         self.env = self._make_env()
         self.env.reset()
         self._publish_joint_state()
         if self.env is None:
-            self.get_logger().error('Could not create ManiSkill environment.')
+            self.get_logger().error("Could not create ManiSkill environment.")
 
         self.env_reset_server = self.create_service(
-            Empty, 'reset_env', self.reset_env_callback)
+            Empty, "reset_env", self.reset_env_callback
+        )
 
         self.action_count = 0
 
@@ -97,9 +99,9 @@ class ManiSkillBridge(Node):
         if self.env is not None:
             self.env.reset()
             self._publish_joint_state()
-            self.get_logger().info('Environment reset.')
+            self.get_logger().info("Environment reset.")
         else:
-            self.get_logger().warning('Environment not initialized; cannot reset.')
+            self.get_logger().warning("Environment not initialized; cannot reset.")
         return response
 
     def _make_env(self):
@@ -116,7 +118,7 @@ class ManiSkillBridge(Node):
             )
             return env
         except Exception as e:
-            self.get_logger().warning(f'gym.make failed: {e}')
+            self.get_logger().warning(f"gym.make failed: {e}")
 
         return None
 
@@ -133,7 +135,7 @@ class ManiSkillBridge(Node):
             self._apply_action()
             # self.get_logger().debug(f'Received action of length {len(arr)}')
         except Exception as e:
-            self.get_logger().error(f'Failed to parse action message: {e}')
+            self.get_logger().error(f"Failed to parse action message: {e}")
 
     def _apply_action(self):
         # If pending action present, step environment
@@ -155,7 +157,7 @@ class ManiSkillBridge(Node):
 
             self._publish_joint_state()
         except Exception as e:
-            self.get_logger().error(f'Error in _apply_action: {e}')
+            self.get_logger().error(f"Error in _apply_action: {e}")
 
     def _publish_joint_state(self):
         obs = self.env.get_obs()
@@ -163,9 +165,9 @@ class ManiSkillBridge(Node):
         js = JointState()
         js.header.stamp = self.get_clock().now().to_msg()
         js.position = obs["agent"]["qpos"].cpu().numpy().tolist()[0]
-        js.name = [f'panda_joint{i+1}' for i in range(7)]
-        js.name.append('panda_finger_joint1')
-        js.name.append('panda_finger_joint2')
+        js.name = [f"panda_joint{i+1}" for i in range(7)]
+        js.name.append("panda_finger_joint1")
+        js.name.append("panda_finger_joint2")
         js.velocity = obs["agent"]["qvel"].cpu().numpy().tolist()[0]
         self.joint_pub.publish(js)
 
@@ -176,17 +178,16 @@ class ManiSkillBridge(Node):
             # many environments support render(mode='rgb_array')
             img = None
             try:
-                img = self.env.render(mode='rgb_array')
+                img = self.env.render(mode="rgb_array")
             except TypeError:
                 img = self.env.render()
             if img is not None:
-                img_msg = numpy_to_image_msg(
-                    np.asarray(img.cpu().numpy()[0]))
+                img_msg = numpy_to_image_msg(np.asarray(img.cpu().numpy()[0]))
                 if img_msg is not None:
                     img_msg.header.stamp = self.get_clock().now().to_msg()
                     self.image_pub.publish(img_msg)
             else:
-                self.get_logger().debug('No image returned from render()')
+                self.get_logger().debug("No image returned from render()")
 
             if self.action_count == 0:
                 self._publish_joint_state()
@@ -194,7 +195,7 @@ class ManiSkillBridge(Node):
                 self.action_count = 0
         except Exception as e:
             # don't spam logs
-            self.get_logger().debug(f'Image publish failed: {e}')
+            self.get_logger().debug(f"Image publish failed: {e}")
 
 
 def main(args=None):
@@ -209,5 +210,5 @@ def main(args=None):
         rclpy.shutdown()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

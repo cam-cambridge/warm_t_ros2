@@ -1,53 +1,44 @@
 import rclpy
-from rclpy.node import Node
-from geometry_msgs.msg import PoseArray, Pose
-from visualization_msgs.msg import MarkerArray, Marker
-from std_msgs.msg import Header
+from geometry_msgs.msg import Pose, PoseArray
 from mocap4r2_msgs.msg import RigidBodies
+from rclpy.node import Node
+from std_msgs.msg import Header
+from visualization_msgs.msg import Marker, MarkerArray
+
 from example_pubsub.opti_media_mapping import MEDIAPIPE_ID_TO_OPTITRACK_NAME
 
 # Import the RigidBodies message type (adjust import based on your package)
 # from your_package.msg import RigidBodies
 
+
 class OptiTrackAdaptor(Node):
     def __init__(self):
-        super().__init__('opti_track_adaptor')
+        super().__init__("opti_track_adaptor")
 
         # Subscribe to RigidBodies topic
         self.subscription = self.create_subscription(
-            RigidBodies,
-            'rigid_bodies',
-            self.rigid_bodies_callback,
-            10
+            RigidBodies, "rigid_bodies", self.rigid_bodies_callback, 10
         )
 
         # Publisher for PoseArray
-        self.publisher = self.create_publisher(
-            PoseArray,
-            'optitrack/poses',
-            10
-        )
+        self.publisher = self.create_publisher(PoseArray, "optitrack/poses", 10)
 
         self.landmark_publisher = self.create_publisher(
-            PoseArray,
-            'optitrack/landmarks',
-            10
+            PoseArray, "optitrack/landmarks", 10
         )
 
         self.landmark_visualization_publisher = self.create_publisher(
-            MarkerArray,
-            'optitrack/landmark_visualization',
-            10
+            MarkerArray, "optitrack/landmark_visualization", 10
         )
 
-        self.get_logger().info('OptiTrack Adaptor node started')
+        self.get_logger().info("OptiTrack Adaptor node started")
 
     def rigid_bodies_callback(self, msg):
         """Convert RigidBodies message to PoseArray"""
         pose_array = PoseArray()
         pose_array.header = Header()
         pose_array.header.stamp = self.get_clock().now().to_msg()
-        pose_array.header.frame_id = 'world'
+        pose_array.header.frame_id = "world"
 
         # Convert rigid bodies to poses
         # Adjust this based on RigidBodies message structure
@@ -72,7 +63,7 @@ class OptiTrackAdaptor(Node):
                 pose_array.poses.append(pose)
                 marker = Marker()
                 marker.header = Header()
-                marker.header.frame_id = 'opti_track_frame'
+                marker.header.frame_id = "opti_track_frame"
                 marker.header.stamp = self.get_clock().now().to_msg()
                 marker.ns = "opti_landmarks"
                 marker.id = media_id
@@ -88,11 +79,16 @@ class OptiTrackAdaptor(Node):
                 marker.color.b = 0.0
                 marker_array.markers.append(marker)
             else:
-                self.get_logger().warn(f'OptiTrack Name: {opti_name} not found in current rigid bodies')
-                raise ValueError(f'OptiTrack Name: {opti_name} not found in current rigid bodies')
+                self.get_logger().warn(
+                    f"OptiTrack Name: {opti_name} not found in current rigid bodies"
+                )
+                raise ValueError(
+                    f"OptiTrack Name: {opti_name} not found in current rigid bodies"
+                )
 
         self.landmark_publisher.publish(pose_array)
         self.landmark_visualization_publisher.publish(marker_array)
+
 
 def main(args=None):
     rclpy.init(args=args)
@@ -102,5 +98,5 @@ def main(args=None):
     rclpy.shutdown()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

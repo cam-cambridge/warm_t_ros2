@@ -1,25 +1,21 @@
 """ROS2 node that retargets landmark PoseArray into a PointCloud of 3D points."""
-import rclpy
-from rclpy.node import Node
 
-from geometry_msgs.msg import PoseArray, PointStamped
-from geometry_msgs.msg import Point
-from visualization_msgs.msg import Marker, MarkerArray
-from std_msgs.msg import String, Header
-from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
-from std_msgs.msg import Float64MultiArray
-from std_srvs.srv import Trigger
+from copy import deepcopy
 
 import numpy as np
+import rclpy
+import tf2_geometry_msgs
+import tf2_ros
+from geometry_msgs.msg import Point, PointStamped, Pose, PoseArray
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Float64MultiArray, Header, String
+from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformListener
+from urdf_parser_py.urdf import URDF
+from visualization_msgs.msg import Marker, MarkerArray
 
 from phantom_ops_retarget.utils import fk
-from visualization_msgs.msg import Marker
-from copy import deepcopy
-from geometry_msgs.msg import Pose
-from urdf_parser_py.urdf import URDF
-from tf2_ros import Buffer, TransformListener
-import tf2_ros
-import tf2_geometry_msgs
 
 
 def relative_pos(pose: Pose, base: Pose) -> Pose:
@@ -80,47 +76,45 @@ def pose_array_to_marker_array(pose_array: PoseArray, ns: str) -> MarkerArray:
 
 
 class PhantomOpsRetarget(Node):
-    LEFT_ARM_POSE_INDEX = [
-        23, 11, 13, 15, 17, 19, 21
-    ]
-    RIGHT_ARM_POSE_INDEX = [
-        x + 1 for x in LEFT_ARM_POSE_INDEX
-    ]
+    LEFT_ARM_POSE_INDEX = [23, 11, 13, 15, 17, 19, 21]
+    RIGHT_ARM_POSE_INDEX = [x + 1 for x in LEFT_ARM_POSE_INDEX]
     ALL_POSE_INDEX = LEFT_ARM_POSE_INDEX + RIGHT_ARM_POSE_INDEX
     LEFT_ARM_LINKAGES = [
-        (23, 11), (11, 13), (13, 15), (15, 17), (17, 19), (19, 15), (15, 21)
+        (23, 11),
+        (11, 13),
+        (13, 15),
+        (15, 17),
+        (17, 19),
+        (19, 15),
+        (15, 21),
     ]
-    RIGHT_ARM_LINKAGES = [
-        (x + 1, y + 1) for (x, y) in LEFT_ARM_LINKAGES
-    ]
+    RIGHT_ARM_LINKAGES = [(x + 1, y + 1) for (x, y) in LEFT_ARM_LINKAGES]
     BODY_LINKAGES = [(23, 24), (11, 12)]
     LEFT_WRIST_INDEX = 15
     RIGHT_WRIST_INDEX = LEFT_WRIST_INDEX + 1
 
     def __init__(self):
-        super().__init__('phantom_ops_retarget')
+        super().__init__("phantom_ops_retarget")
         qos = QoSProfile(depth=10)
         # subscribes to PoseArray published by example_pubsub broadcaster
         self.sub = self.create_subscription(
-            PoseArray, 'landmark_array', self._cb_landmarks, qos)
+            PoseArray, "landmark_array", self._cb_landmarks, qos
+        )
         # publishes a PointCloud message containing the 3D points
-        self.pub_left = self.create_publisher(
-            PoseArray, 'retarget_points_left', qos)
-        self.pub_right = self.create_publisher(
-            PoseArray, 'retarget_points_right', qos)
-        self.marker_pub = self.create_publisher(
-            MarkerArray, 'retarget_marker', qos)
+        self.pub_left = self.create_publisher(PoseArray, "retarget_points_left", qos)
+        self.pub_right = self.create_publisher(PoseArray, "retarget_points_right", qos)
+        self.marker_pub = self.create_publisher(MarkerArray, "retarget_marker", qos)
         self.target_pub = self.create_publisher(
-            Float64MultiArray, 'target_from_ros', qos)
-        self.get_logger().info('phantom_ops_retarget node started; listening on "landmark_array"')
+            Float64MultiArray, "target_from_ros", qos
+        )
+        self.get_logger().info(
+            'phantom_ops_retarget node started; listening on "landmark_array"'
+        )
 
         qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
         qos.reliability = ReliabilityPolicy.RELIABLE
         self.urdf_sub = self.create_subscription(
-            String,
-            'robot_description',
-            self.urdf_callback,
-            qos
+            String, "robot_description", self.urdf_callback, qos
         )
 
         self.robot_arm_length = None
@@ -129,15 +123,13 @@ class PhantomOpsRetarget(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.teleop_gate_srv = self.create_service(
-            Trigger,
-            'teleop_toggle',
-            self.teleop_gate_callback
+            Trigger, "teleop_toggle", self.teleop_gate_callback
         )
         self.teleop_gate = False
 
     def teleop_gate_callback(self, request, response):
         new_state = "opened" if not self.teleop_gate else "closed"
-        self.get_logger().info(f'Teleop gate {new_state}.')
+        self.get_logger().info(f"Teleop gate {new_state}.")
         self.teleop_gate = not self.teleop_gate
 
         response.success = True
@@ -145,35 +137,38 @@ class PhantomOpsRetarget(Node):
         return response
 
     def urdf_callback(self, msg: String):
-        self.get_logger().info(f'Received URDF of length {len(msg.data)}')
-        self.get_logger().debug(f'received data: {msg.data}')
+        self.get_logger().info(f"Received URDF of length {len(msg.data)}")
+        self.get_logger().debug(f"received data: {msg.data}")
 
         poses = []
-        for link_name in [f'panda_link{link_number}' for link_number in range(9)] + ["end_effector_frame"]:
+        for link_name in [f"panda_link{link_number}" for link_number in range(9)] + [
+            "end_effector_frame"
+        ]:
             urdf = URDF.from_xml_string(msg.data)
-            self.get_logger().debug(f'urdf: {urdf}')
+            self.get_logger().debug(f"urdf: {urdf}")
             self.get_logger().debug(
-                f'Available links: {[link.name for link in urdf.links]}')
+                f"Available links: {[link.name for link in urdf.links]}"
+            )
 
-            T = fk(urdf, {}, 'world', link_name)
-            self.get_logger().debug(f'Transform to {link_name}:\n{T}')
+            T = fk(urdf, {}, "world", link_name)
+            self.get_logger().debug(f"Transform to {link_name}:\n{T}")
             pos = T[0:3, 3]
             self.get_logger().debug(
-                f'Position of {link_name}: x={pos[0]}, y={pos[1]}, z={pos[2]}')
+                f"Position of {link_name}: x={pos[0]}, y={pos[1]}, z={pos[2]}"
+            )
             poses.append(pos)
 
         poses = np.array(poses)
         distances = np.linalg.norm(poses[1:] - poses[:-1], axis=1)
         self.robot_arm_length = np.sum(distances)
-        self.get_logger().info(
-            f'Calculated arm length: {self.robot_arm_length} meters')
+        self.get_logger().info(f"Calculated arm length: {self.robot_arm_length} meters")
 
     def _publish_pos(self, poses, header, side: str):
         pose_array_msg = PoseArray()
         pose_array_msg.header = header
         pose_array_msg.poses = poses
 
-        if side == 'left':
+        if side == "left":
             self.pub_left.publish(pose_array_msg)
             arm_indices = self.LEFT_ARM_POSE_INDEX
             arm_linkages = self.LEFT_ARM_LINKAGES
@@ -185,8 +180,7 @@ class PhantomOpsRetarget(Node):
             color = [0.0, 1.0, 0.0]
 
         # visualize joints as balls
-        marker_array = pose_array_to_marker_array(
-            pose_array_msg, ns=side)
+        marker_array = pose_array_to_marker_array(pose_array_msg, ns=side)
 
         # visualize linkages as lines
         for linkage in arm_linkages:
@@ -202,10 +196,8 @@ class PhantomOpsRetarget(Node):
             m_line.color.b = 0.0
             m_line.color.a = 0.8
             m_line.lifetime = rclpy.duration.Duration(seconds=5).to_msg()
-            p_start = poses[arm_indices.index(
-                linkage[0])]
-            p_end = poses[arm_indices.index(
-                linkage[1])]
+            p_start = poses[arm_indices.index(linkage[0])]
+            p_end = poses[arm_indices.index(linkage[1])]
             m_line.points = [p_start.position, p_end.position]
 
             marker_array.markers.append(m_line)
@@ -215,68 +207,87 @@ class PhantomOpsRetarget(Node):
     def _cb_landmarks(self, msg: PoseArray):
         if self.robot_arm_length is None:
             self.get_logger().warn(
-                'Robot arm length not yet known; cannot retarget landmarks.')
+                "Robot arm length not yet known; cannot retarget landmarks."
+            )
             return
 
         left_hip_landmark = msg.poses[23]
         right_hip_landmark = msg.poses[24]
 
         # everything is relative to hip positions
-        left_arm_poses = [relative_pos(
-            msg.poses[i], left_hip_landmark) for i in self.LEFT_ARM_POSE_INDEX]
-        right_arm_poses = [relative_pos(
-            msg.poses[i], right_hip_landmark) for i in self.RIGHT_ARM_POSE_INDEX]
+        left_arm_poses = [
+            relative_pos(msg.poses[i], left_hip_landmark)
+            for i in self.LEFT_ARM_POSE_INDEX
+        ]
+        right_arm_poses = [
+            relative_pos(msg.poses[i], right_hip_landmark)
+            for i in self.RIGHT_ARM_POSE_INDEX
+        ]
 
         # calculate cumulative length of each arm
         left_arm_xyz = np.array(
-            [[pose.position.x, pose.position.y, pose.position.z] for pose in left_arm_poses[:-2]])
+            [
+                [pose.position.x, pose.position.y, pose.position.z]
+                for pose in left_arm_poses[:-2]
+            ]
+        )
         right_arm_xyz = np.array(
-            [[pose.position.x, pose.position.y, pose.position.z] for pose in right_arm_poses[:-2]])
-        left_arm_length = np.sum(np.linalg.norm(
-            left_arm_xyz[1:] - left_arm_xyz[:-1], axis=1))
-        right_arm_length = np.sum(np.linalg.norm(
-            right_arm_xyz[1:] - right_arm_xyz[:-1], axis=1))
+            [
+                [pose.position.x, pose.position.y, pose.position.z]
+                for pose in right_arm_poses[:-2]
+            ]
+        )
+        left_arm_length = np.sum(
+            np.linalg.norm(left_arm_xyz[1:] - left_arm_xyz[:-1], axis=1)
+        )
+        right_arm_length = np.sum(
+            np.linalg.norm(right_arm_xyz[1:] - right_arm_xyz[:-1], axis=1)
+        )
 
         # scale factor to match robot length
-        left_arm_length_scale_factor = (self.robot_arm_length /
-                                        left_arm_length) if left_arm_length > 0 else 1.0
-        right_arm_length_scale_factor = (self.robot_arm_length /
-                                         right_arm_length) if right_arm_length > 0 else 1.0
+        left_arm_length_scale_factor = (
+            (self.robot_arm_length / left_arm_length) if left_arm_length > 0 else 1.0
+        )
+        right_arm_length_scale_factor = (
+            (self.robot_arm_length / right_arm_length) if right_arm_length > 0 else 1.0
+        )
         self.get_logger().debug(
-            f'Left arm length: {left_arm_length} meters, scale factor: {left_arm_length_scale_factor}')
+            f"Left arm length: {left_arm_length} meters, scale factor: {left_arm_length_scale_factor}"
+        )
         self.get_logger().debug(
-            f'Right arm length: {right_arm_length} meters, scale factor: {right_arm_length_scale_factor}')
+            f"Right arm length: {right_arm_length} meters, scale factor: {right_arm_length_scale_factor}"
+        )
 
-        left_new_poses = scale_pos(
-            left_arm_poses, left_arm_length_scale_factor)
-        right_new_poses = scale_pos(
-            right_arm_poses, right_arm_length_scale_factor)
+        left_new_poses = scale_pos(left_arm_poses, left_arm_length_scale_factor)
+        right_new_poses = scale_pos(right_arm_poses, right_arm_length_scale_factor)
 
-        self._publish_pos(left_new_poses, msg.header, side='left')
-        self._publish_pos(right_new_poses, msg.header, side='right')
+        self._publish_pos(left_new_poses, msg.header, side="left")
+        self._publish_pos(right_new_poses, msg.header, side="right")
 
         # publish right hand wrist pos to /target_from_ros
         if self.teleop_gate:
             right_wrist_pos_index = self.RIGHT_ARM_POSE_INDEX.index(
-                self.RIGHT_WRIST_INDEX)
+                self.RIGHT_WRIST_INDEX
+            )
             right_wrist_pos = right_new_poses[right_wrist_pos_index]
             # Transform wrist position from camera frame to world frame using tf
             try:
                 transform = self.tf_buffer.lookup_transform(
-                    'world', msg.header.frame_id, rclpy.time.Time())
+                    "world", msg.header.frame_id, rclpy.time.Time()
+                )
                 right_wrist_pos = tf2_geometry_msgs.do_transform_point(
-                    PointStamped(header=Header(
-                        frame_id=msg.header.frame_id), point=right_wrist_pos.position),
-                    transform
+                    PointStamped(
+                        header=Header(frame_id=msg.header.frame_id),
+                        point=right_wrist_pos.position,
+                    ),
+                    transform,
                 ).point
                 msg = Float64MultiArray()
-                msg.data = [right_wrist_pos.x,
-                            right_wrist_pos.y, right_wrist_pos.z]
+                msg.data = [right_wrist_pos.x, right_wrist_pos.y, right_wrist_pos.z]
                 self.target_pub.publish(msg)
                 # self.get_logger().info(f'Publishing right wrist position: {right_wrist_pos}')
             except Exception as e:
-                self.get_logger().warn(
-                    f'Failed to transform wrist position: {e}')
+                self.get_logger().warn(f"Failed to transform wrist position: {e}")
 
 
 def main(args=None):

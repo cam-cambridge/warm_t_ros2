@@ -1,4 +1,5 @@
 import json
+
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -14,7 +15,6 @@ from sensor_msgs.msg import JointState
 # - To provide an explicit mapping, set the `name_map` parameter to a JSON object
 #   mapping original_name -> new_name, e.g. '{"joint1":"franka_joint1","joint2":"franka_joint2"}'
 # - You can also set `prefix` parameter to change the default prefix behavior.
-
 
 
 class JointStateSpoofer(Node):

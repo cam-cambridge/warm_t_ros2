@@ -1,35 +1,34 @@
-import rclpy
-from rclpy.node import Node
-from geometry_msgs.msg import TransformStamped
-from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
-from example_msgs.srv import SetRotation
-from scipy.spatial.transform import Rotation
-from geometry_msgs.msg import PoseArray
-from tf2_ros import TransformListener, Buffer
 import numpy as np
-from scipy.optimize import minimize
+import rclpy
+from geometry_msgs.msg import PoseArray, TransformStamped
+from rclpy.node import Node
+from scipy.optimize import Bounds, minimize
+from scipy.spatial.transform import Rotation
 from std_srvs.srv import Trigger
-from scipy.optimize import Bounds
+from tf2_ros import Buffer, TransformListener
+from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
+
+from example_msgs.srv import SetRotation
 
 
 class DynamicStaticTFPublisher(Node):
 
     def __init__(self):
-        super().__init__('dynamic_static_tf_publisher')
+        super().__init__("dynamic_static_tf_publisher")
 
         # Declare parameters
-        self.declare_parameter('parent_frame', 'world')
-        self.declare_parameter('child_frame', 'target')
-        self.declare_parameter('x', 0.0)
-        self.declare_parameter('y', 0.0)
-        self.declare_parameter('z', 0.0)
-        self.declare_parameter('roll', 0.0)
-        self.declare_parameter('pitch', 0.0)
-        self.declare_parameter('yaw', 0.0)
+        self.declare_parameter("parent_frame", "world")
+        self.declare_parameter("child_frame", "target")
+        self.declare_parameter("x", 0.0)
+        self.declare_parameter("y", 0.0)
+        self.declare_parameter("z", 0.0)
+        self.declare_parameter("roll", 0.0)
+        self.declare_parameter("pitch", 0.0)
+        self.declare_parameter("yaw", 0.0)
 
         # Load parameters
-        self.parent_frame = self.get_parameter('parent_frame').value
-        self.child_frame = self.get_parameter('child_frame').value
+        self.parent_frame = self.get_parameter("parent_frame").value
+        self.child_frame = self.get_parameter("child_frame").value
 
         self.transform = TransformStamped()
         self.transform.header.frame_id = self.parent_frame
@@ -39,25 +38,28 @@ class DynamicStaticTFPublisher(Node):
         self.broadcaster = StaticTransformBroadcaster(self)
 
         # Publish initial transform
-        self.broadcast_tf(self.get_parameter('x').value, self.get_parameter('y').value, self.get_parameter(
-            'z').value, self.get_parameter('roll').value, self.get_parameter('pitch').value, self.get_parameter('yaw').value)
+        self.broadcast_tf(
+            self.get_parameter("x").value,
+            self.get_parameter("y").value,
+            self.get_parameter("z").value,
+            self.get_parameter("roll").value,
+            self.get_parameter("pitch").value,
+            self.get_parameter("yaw").value,
+        )
 
         # Service setup
         self.srv = self.create_service(
-            SetRotation,
-            'set_rotation',
-            self.set_rotation_callback
+            SetRotation, "set_rotation", self.set_rotation_callback
         )
         self.snap_srv = self.create_service(
-            Trigger,
-            'snap_to_robot_pose',
-            self.snap_callback
+            Trigger, "snap_to_robot_pose", self.snap_callback
         )
 
         self.get_logger().info("Dynamic static transform publisher started.")
 
-        self.arm_pose_sub = self.create_subscription(PoseArray, "retarget_points_right",
-                                                     self.arm_pose_callback, 10)
+        self.arm_pose_sub = self.create_subscription(
+            PoseArray, "retarget_points_right", self.arm_pose_callback, 10
+        )
 
         self.arm_pose = None
 
@@ -87,9 +89,7 @@ class DynamicStaticTFPublisher(Node):
         # get robot end effector position
         try:
             transform = self.tf_buffer.lookup_transform(
-                self.parent_frame,
-                'end_effector_frame',
-                rclpy.time.Time()
+                self.parent_frame, "end_effector_frame", rclpy.time.Time()
             )
             robot_eef_position = transform.transform.translation
             human_hand_position = self.arm_pose.poses[-1].position
@@ -97,28 +97,40 @@ class DynamicStaticTFPublisher(Node):
             def objective_function(params):
                 yaw = params[0]
 
-                r = Rotation.from_euler('xyz', [0, 0, yaw], degrees=True)
-                rotated_hand = r.apply([human_hand_position.x,
-                                        human_hand_position.y,
-                                        human_hand_position.z])
-                distance = np.linalg.norm(np.array([robot_eef_position.x,
-                                                    robot_eef_position.y,
-                                                    robot_eef_position.z]) - rotated_hand)
+                r = Rotation.from_euler("xyz", [0, 0, yaw], degrees=True)
+                rotated_hand = r.apply(
+                    [
+                        human_hand_position.x,
+                        human_hand_position.y,
+                        human_hand_position.z,
+                    ]
+                )
+                distance = np.linalg.norm(
+                    np.array(
+                        [
+                            robot_eef_position.x,
+                            robot_eef_position.y,
+                            robot_eef_position.z,
+                        ]
+                    )
+                    - rotated_hand
+                )
                 return distance
 
             bounds = Bounds([-180], [180])
-            res = minimize(objective_function, [
-                           0.0], method='trust-constr', bounds=bounds)
+            res = minimize(
+                objective_function, [0.0], method="trust-constr", bounds=bounds
+            )
             optimal_yaw = res.x[0]
-            self.get_logger().info(
-                f"Optimal yaw found: {optimal_yaw:.2f} degrees.")
+            self.get_logger().info(f"Optimal yaw found: {optimal_yaw:.2f} degrees.")
 
             self.broadcast_tf(
                 self.transform.transform.translation.x,
                 self.transform.transform.translation.y,
                 self.transform.transform.translation.z,
                 0.0,
-                0.0, optimal_yaw
+                0.0,
+                optimal_yaw,
             )
 
             response.success = True
@@ -132,7 +144,7 @@ class DynamicStaticTFPublisher(Node):
             return response
 
     def rpy_to_quaternion(self, roll, pitch, yaw):
-        r = Rotation.from_euler('xyz', [roll, pitch, yaw], degrees=True)
+        r = Rotation.from_euler("xyz", [roll, pitch, yaw], degrees=True)
         qx, qy, qz, qw = r.as_quat()
         return qx, qy, qz, qw
 
@@ -143,7 +155,7 @@ class DynamicStaticTFPublisher(Node):
             self.transform.transform.translation.z,
             request.roll,
             request.pitch,
-            request.yaw
+            request.yaw,
         )
 
         response.success = True
@@ -161,5 +173,5 @@ def main(args=None):
     rclpy.shutdown()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

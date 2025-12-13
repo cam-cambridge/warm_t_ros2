@@ -1,18 +1,17 @@
-from example_msgs.msg import Landmark, LandmarkArray
-from geometry_msgs.msg import Pose, PoseArray
 import rclpy
+from geometry_msgs.msg import Pose, PoseArray
 from rclpy.node import Node
 from std_msgs.msg import String
+
+from example_msgs.msg import Landmark, LandmarkArray
 
 
 class Receiver(Node):
     def __init__(self):
-        super().__init__('receiver')
+        super().__init__("receiver")
         self.subscription = self.create_subscription(
-            PoseArray,
-            'landmark_array',
-            self.listener_callback,
-            10)
+            PoseArray, "landmark_array", self.listener_callback, 10
+        )
         # prevent unused variable warning
         self.subscription
 
