@@ -4,6 +4,13 @@ from geometry_msgs.msg import TransformStamped
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 from example_msgs.srv import SetRotation
 from scipy.spatial.transform import Rotation
+from geometry_msgs.msg import PoseArray
+from tf2_ros import TransformListener, Buffer
+import numpy as np
+from scipy.optimize import minimize
+from std_srvs.srv import Trigger
+from scipy.optimize import Bounds
+
 
 class DynamicStaticTFPublisher(Node):
 
@@ -16,37 +23,24 @@ class DynamicStaticTFPublisher(Node):
         self.declare_parameter('x', 0.0)
         self.declare_parameter('y', 0.0)
         self.declare_parameter('z', 0.0)
-        self.declare_parameter('row', 0.0)
+        self.declare_parameter('roll', 0.0)
         self.declare_parameter('pitch', 0.0)
         self.declare_parameter('yaw', 0.0)
 
         # Load parameters
-        parent = self.get_parameter('parent_frame').value
-        child = self.get_parameter('child_frame').value
+        self.parent_frame = self.get_parameter('parent_frame').value
+        self.child_frame = self.get_parameter('child_frame').value
 
         self.transform = TransformStamped()
-        self.transform.header.frame_id = parent
-        self.transform.child_frame_id = child
-
-        self.transform.transform.translation.x = self.get_parameter('x').value
-        self.transform.transform.translation.y = self.get_parameter('y').value
-        self.transform.transform.translation.z = self.get_parameter('z').value
-
-        roll = self.get_parameter('row').value
-        pitch = self.get_parameter('pitch').value
-        yaw = self.get_parameter('yaw').value
-        qx, qy, qz, qw = self.rpy_to_quaternion(roll, pitch, yaw)
-
-        self.transform.transform.rotation.x = qx
-        self.transform.transform.rotation.y = qy
-        self.transform.transform.rotation.z = qz
-        self.transform.transform.rotation.w = qw
+        self.transform.header.frame_id = self.parent_frame
+        self.transform.child_frame_id = self.child_frame
 
         # Static TF broadcaster
         self.broadcaster = StaticTransformBroadcaster(self)
 
         # Publish initial transform
-        self.broadcast_tf()
+        self.broadcast_tf(self.get_parameter('x').value, self.get_parameter('y').value, self.get_parameter(
+            'z').value, self.get_parameter('roll').value, self.get_parameter('pitch').value, self.get_parameter('yaw').value)
 
         # Service setup
         self.srv = self.create_service(
@@ -54,26 +48,103 @@ class DynamicStaticTFPublisher(Node):
             'set_rotation',
             self.set_rotation_callback
         )
+        self.snap_srv = self.create_service(
+            Trigger,
+            'snap_to_robot_pose',
+            self.snap_callback
+        )
 
         self.get_logger().info("Dynamic static transform publisher started.")
+
+        self.arm_pose_sub = self.create_subscription(PoseArray, "retarget_points_right",
+                                                     self.arm_pose_callback, 10)
+
+        self.arm_pose = None
+
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+
+    def broadcast_tf(self, x, y, z, roll, pitch, yaw):
+        self.transform.transform.translation.x = x
+        self.transform.transform.translation.y = y
+        self.transform.transform.translation.z = z
+        qx, qy, qz, qw = self.rpy_to_quaternion(roll, pitch, yaw)
+        self.transform.transform.rotation.x = qx
+        self.transform.transform.rotation.y = qy
+        self.transform.transform.rotation.z = qz
+        self.transform.transform.rotation.w = qw
+        self.transform.header.stamp = self.get_clock().now().to_msg()
+        self.broadcaster.sendTransform(self.transform)
+
+    def arm_pose_callback(self, msg):
+        self.arm_pose = msg
+
+    def snap_callback(self, request, response):
+        if self.arm_pose is None:
+            self.get_logger().warn("No arm pose received yet.")
+            return
+
+        # get robot end effector position
+        try:
+            transform = self.tf_buffer.lookup_transform(
+                self.parent_frame,
+                'end_effector_frame',
+                rclpy.time.Time()
+            )
+            robot_eef_position = transform.transform.translation
+            human_hand_position = self.arm_pose.poses[-1].position
+
+            def objective_function(params):
+                yaw = params[0]
+
+                r = Rotation.from_euler('xyz', [0, 0, yaw], degrees=True)
+                rotated_hand = r.apply([human_hand_position.x,
+                                        human_hand_position.y,
+                                        human_hand_position.z])
+                distance = np.linalg.norm(np.array([robot_eef_position.x,
+                                                    robot_eef_position.y,
+                                                    robot_eef_position.z]) - rotated_hand)
+                return distance
+
+            bounds = Bounds([-180], [180])
+            res = minimize(objective_function, [
+                           0.0], method='trust-constr', bounds=bounds)
+            optimal_yaw = res.x[0]
+            self.get_logger().info(
+                f"Optimal yaw found: {optimal_yaw:.2f} degrees.")
+
+            self.broadcast_tf(
+                self.transform.transform.translation.x,
+                self.transform.transform.translation.y,
+                self.transform.transform.translation.z,
+                0.0,
+                0.0, optimal_yaw
+            )
+
+            response.success = True
+            response.message = f"Optimal yaw: {optimal_yaw:.2f} degrees."
+            return response
+        except Exception as e:
+            error_msg = f"Error snapping to robot pose: {e}"
+            self.get_logger().error(error_msg)
+            response.success = False
+            response.message = error_msg
+            return response
 
     def rpy_to_quaternion(self, roll, pitch, yaw):
         r = Rotation.from_euler('xyz', [roll, pitch, yaw], degrees=True)
         qx, qy, qz, qw = r.as_quat()
         return qx, qy, qz, qw
 
-    def broadcast_tf(self):
-        self.transform.header.stamp = self.get_clock().now().to_msg()
-        self.broadcaster.sendTransform(self.transform)
-
     def set_rotation_callback(self, request, response):
-        qx, qy, qz, qw = self.rpy_to_quaternion(request.roll, request.pitch, request.yaw)
-
-        self.transform.transform.rotation.x = qx
-        self.transform.transform.rotation.y = qy
-        self.transform.transform.rotation.z = qz
-        self.transform.transform.rotation.w = qw
-        self.broadcast_tf()
+        self.broadcast_tf(
+            self.transform.transform.translation.x,
+            self.transform.transform.translation.y,
+            self.transform.transform.translation.z,
+            request.roll,
+            request.pitch,
+            request.yaw
+        )
 
         response.success = True
         response.message = "Rotation updated"
