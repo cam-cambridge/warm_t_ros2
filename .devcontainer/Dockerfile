@@ -150,3 +150,8 @@ RUN PYTHON_VERSION=$(python3 -c "import sys; print(f'{sys.version_info[0]}.{sys.
 
 ENV AMENT_CPPCHECK_ALLOW_SLOW_VERSIONS=1
 ENV USER=ros
+
+RUN echo 'alias gs="git status"; \
+alias gd="git diff"; \
+alias gb="git branch"; \
+alias gca="git commit --amend"' >> /home/$USER/.bashrc
