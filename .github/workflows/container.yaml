@@ -40,7 +40,7 @@ jobs:
         with:
           push: true
           context: .
-          tags: ghcr.io/liyouzhou/phantom_ops:latest
-          cache-to: type=registry,ref=ghcr.io/liyouzhou/phantom_ops_cache:latest
-          cache-from: type=registry,ref=ghcr.io/liyouzhou/phantom_ops_cache:latest
+          tags: ghcr.io/cam-cambridge/phantom_ops:latest
+          cache-to: type=registry,ref=ghcr.io/cam-cambridge/phantom_ops_cache:latest
+          cache-from: type=registry,ref=ghcr.io/cam-cambridge/phantom_ops_cache:latest
           file: .devcontainer/Dockerfile
