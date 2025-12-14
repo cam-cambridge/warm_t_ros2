@@ -8,8 +8,27 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
+    world_to_camera_transform_publisher_node = Node(
+        package="example_pubsub",
+        executable="dynamic_static_transform_publisher",
+        name="dynamic_static_tf_camera_frame",
+        parameters=[
+            {
+                "parent_frame": "world",
+                "child_frame": "camera_frame",
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0,
+                "roll": -90.0,
+                "pitch": 0.0,
+                "yaw": 0.0,
+            }
+        ],
+    )
+
     return LaunchDescription(
         [
+            world_to_camera_transform_publisher_node,
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(
                     os.path.join(

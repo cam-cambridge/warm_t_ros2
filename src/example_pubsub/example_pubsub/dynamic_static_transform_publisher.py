@@ -66,6 +66,10 @@ class DynamicStaticTFPublisher(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
     def broadcast_tf(self, x, y, z, roll, pitch, yaw):
+        self.get_logger().info(
+            f"broadcast_tf with roll={roll}, pitch={pitch}, yaw={yaw}"
+        )
+
         self.transform.transform.translation.x = x
         self.transform.transform.translation.y = y
         self.transform.transform.translation.z = z
@@ -93,10 +97,10 @@ class DynamicStaticTFPublisher(Node):
             robot_eef_position = transform.transform.translation
             human_hand_position = self.arm_pose.poses[-1].position
 
-            def objective_function(params):
+            def objective_function(params, roll, pitch):
                 yaw = params[0]
 
-                r = Rotation.from_euler("xyz", [0, 0, yaw], degrees=True)
+                r = Rotation.from_euler("xyz", [roll, pitch, yaw], degrees=True)
                 rotated_hand = r.apply(
                     [
                         human_hand_position.x,
@@ -116,9 +120,23 @@ class DynamicStaticTFPublisher(Node):
                 )
                 return distance
 
+            r = Rotation.from_quat(
+                [
+                    self.transform.transform.rotation.x,
+                    self.transform.transform.rotation.y,
+                    self.transform.transform.rotation.z,
+                    self.transform.transform.rotation.w,
+                ]
+            )
+            roll, pitch, yaw = r.as_euler("xyz", degrees=True)
+
             bounds = Bounds([-180], [180])
             res = minimize(
-                objective_function, [0.0], method="trust-constr", bounds=bounds
+                objective_function,
+                [yaw],
+                method="trust-constr",
+                bounds=bounds,
+                args=(roll, pitch),
             )
             optimal_yaw = res.x[0]
             self.get_logger().info(f"Optimal yaw found: {optimal_yaw:.2f} degrees.")
@@ -127,13 +145,15 @@ class DynamicStaticTFPublisher(Node):
                 self.transform.transform.translation.x,
                 self.transform.transform.translation.y,
                 self.transform.transform.translation.z,
-                0.0,
-                0.0,
+                roll,
+                pitch,
                 optimal_yaw,
             )
 
             response.success = True
-            response.message = f"Optimal yaw: {optimal_yaw:.2f} degrees."
+            response.message = (
+                f"Optimal yaw: {optimal_yaw:.2f} degrees. roll, pitch: {roll, pitch}"
+            )
             return response
         except Exception as e:
             error_msg = f"Error snapping to robot pose: {e}"

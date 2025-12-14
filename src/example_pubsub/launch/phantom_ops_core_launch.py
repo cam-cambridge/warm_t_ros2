@@ -40,13 +40,6 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
-    static_transform_publisher_node = Node(
-        package="tf2_ros",
-        executable="static_transform_publisher",
-        name="static_tf_world_camera_frame",
-        arguments=["0", "0", "0", "0", "0", "-90", "world", "camera_frame"],
-    )
-
     urdf = "/workspaces/vscode_ros2_workspace/src/panda_description/description/models/panda/panda.urdf"
     robot_state_publisher_node = Node(
         package="robot_state_publisher",
@@ -90,7 +83,6 @@ def generate_launch_description():
             filter_node,
             retarget_node,
             joint_state_spoofer_node,
-            static_transform_publisher_node,
             IncludeLaunchDescription(FrontendLaunchDescriptionSource(_xml_launch_path)),
         ]
     )
