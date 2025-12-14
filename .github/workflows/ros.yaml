@@ -23,7 +23,7 @@ jobs:
           sudo rm -rf /opt/ghc
           sudo docker system prune -af
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
       - name: Test
         uses: ./.github/actions/test/
 
@@ -43,7 +43,7 @@ jobs:
           sudo rm -rf /opt/ghc
           sudo docker system prune -af
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
       - name: Run linter
         uses: ./.github/actions/lint/
         env:
