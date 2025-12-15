@@ -1,78 +1,82 @@
 // For format details, see https://aka.ms/devcontainer.json. For config options, see the
 // README at: https://github.com/devcontainers/templates/tree/main/src/ubuntu
 {
-	"dockerFile": "Dockerfile",
-	"build": {
-		"args": {
-			"WORKSPACE": "${containerWorkspaceFolder}",
-			"USERNAME": "ros",
-			"USER_UID": "1000", //Change to match your UID
-			"USER_GID": "1000" // Change to match your GID
-		},
-		"options": ["--pull"]
-	},
-	"runArgs": [
-		"--network=host",
-		"--cap-add=SYS_PTRACE",
-		"--security-opt=seccomp:unconfined",
-		"--security-opt=apparmor:unconfined",
-		// X11 host
-		"--volume=/tmp/.X11-unix:/tmp/.X11-unix:rw",
-		// Wayland host
-		"--volume=/mnt/wslg:/mnt/wslg",
-		"--ipc=host",
-		// uncomment to use intel iGPU
-		// "--device=/dev/dri"
-		// Share user run time settings
-		"--volume=/run/user/1000:/run/user/1000", // Change 1000 to match your UID
-		// Mount user's SSH keys into the container (read-only) so commands in the
-		// container can use the same keys as the host. Adjust host path if needed.
-		"--volume=${localEnv:HOME}/.ssh:/home/ros/.ssh:ro",
-		// Persist bash history by bind-mounting the host history file into the container.
-		// This keeps history across container reloads. If you prefer a separate file,
-		// change the left-hand side to another path on the host.
-		"--volume=${localEnv:HOME}/.bash_history:/home/ros/.bash_history:rw",
-		// uncomment to use Nvidia GPU with Linux, https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
-		"--runtime=nvidia"
-		// uncomment to use Nvidia GPU with Windows WSL2
-		// "--volume=/usr/lib/wsl:/usr/lib/wsl",
-		// "--device=/dev/dxg",
-		// "--device=/dev/dri/card0",
-		// "--device=/dev/dri/renderD128",
-		// "--gpus=all"
-	],
-	"containerEnv": {
-		"DISPLAY": "${localEnv:DISPLAY}", // Needed for GUI try ":0" for windows
-		"XAUTHORITY": "${localEnv:XAUTHORITY}",
-		// For Wayland
-		"WAYLAND_DISPLAY": "${localEnv:WAYLAND_DISPLAY}",
-		"XDG_RUNTIME_DIR": "${localEnv:XDG_RUNTIME_DIR}",
-		// "QT_QPA_PLATFORM": "wayland", // uncomment to force Wayland
-		// For audio
-		"PULSE_SERVER": "${localEnv:PULSE_SERVER}",
-		"LIBGL_ALWAYS_SOFTWARE": "1", // Needed for software rendering of opengl
-		"HISTFILE": "/home/ros/.bash_history"
-	},
-	"postCreateCommand": "bash -lc 'if ! grep -q \"# devcontainer bash history\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer bash history\" \"export HISTFILE=/home/ros/.bash_history\" \"export HISTSIZE=20000\" \"export HISTFILESIZE=20000\" \"shopt -s histappend\" \"PROMPT_COMMAND=\\\"history -a; history -n\\\"\" >> /home/ros/.bashrc; fi; if ! grep -q \"# devcontainer user env\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer user env\" \"export PATH=\\\"/home/ros/.local/bin:$PATH\\\"\" >> /home/ros/.bashrc; fi'",
-	"remoteUser": "ros",
-	// Set *default* container specific settings.json values on container create.
-	"customizations": {
-		"vscode": {
-			"extensions": [
-				"althack.ament-task-provider",
-				"betwo.b2-catkin-tools",
-				"DotJoshJohnson.xml",
-				"ms-azuretools.vscode-docker",
-				"ms-python.autopep8",
-				"ms-python.python",
-				"ms-vscode.cpptools",
-				"Ranch-Hand-Robotics.rde-pack",
-				"redhat.vscode-yaml",
-				"streetsidesoftware.code-spell-checker",
-				"twxs.cmake",
-				"yzhang.markdown-all-in-one",
-				"zachflower.uncrustify"
-			]
-		}
-	}
+    "dockerFile": "Dockerfile",
+    "build": {
+        "args": {
+            "WORKSPACE": "${containerWorkspaceFolder}",
+            "USERNAME": "ros",
+            "USER_UID": "1000", //Change to match your UID
+            "USER_GID": "1000", // Change to match your GID
+            "BUILDKIT_INLINE_CACHE": "1"
+        },
+        "options": [
+            "--pull"
+        ],
+        "cacheFrom": "ghcr.io/cam-cambridge/phantom_ops_cache:latest"
+    },
+    "runArgs": [
+        "--network=host",
+        "--cap-add=SYS_PTRACE",
+        "--security-opt=seccomp:unconfined",
+        "--security-opt=apparmor:unconfined",
+        // X11 host
+        "--volume=/tmp/.X11-unix:/tmp/.X11-unix:rw",
+        // Wayland host
+        "--volume=/mnt/wslg:/mnt/wslg",
+        "--ipc=host",
+        // uncomment to use intel iGPU
+        // "--device=/dev/dri"
+        // Share user run time settings
+        "--volume=/run/user/1000:/run/user/1000", // Change 1000 to match your UID
+        // Mount user's SSH keys into the container (read-only) so commands in the
+        // container can use the same keys as the host. Adjust host path if needed.
+        "--volume=${localEnv:HOME}/.ssh:/home/ros/.ssh:ro",
+        // Persist bash history by bind-mounting the host history file into the container.
+        // This keeps history across container reloads. If you prefer a separate file,
+        // change the left-hand side to another path on the host.
+        "--volume=${localEnv:HOME}/.bash_history:/home/ros/.bash_history:rw",
+        // uncomment to use Nvidia GPU with Linux, https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+        "--runtime=nvidia"
+        // uncomment to use Nvidia GPU with Windows WSL2
+        // "--volume=/usr/lib/wsl:/usr/lib/wsl",
+        // "--device=/dev/dxg",
+        // "--device=/dev/dri/card0",
+        // "--device=/dev/dri/renderD128",
+        // "--gpus=all"
+    ],
+    "containerEnv": {
+        "DISPLAY": "${localEnv:DISPLAY}", // Needed for GUI try ":0" for windows
+        "XAUTHORITY": "${localEnv:XAUTHORITY}",
+        // For Wayland
+        "WAYLAND_DISPLAY": "${localEnv:WAYLAND_DISPLAY}",
+        "XDG_RUNTIME_DIR": "${localEnv:XDG_RUNTIME_DIR}",
+        // "QT_QPA_PLATFORM": "wayland", // uncomment to force Wayland
+        // For audio
+        "PULSE_SERVER": "${localEnv:PULSE_SERVER}",
+        "LIBGL_ALWAYS_SOFTWARE": "1", // Needed for software rendering of opengl
+        "HISTFILE": "/home/ros/.bash_history"
+    },
+    "postCreateCommand": "bash -lc 'if ! grep -q \"# devcontainer bash history\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer bash history\" \"export HISTFILE=/home/ros/.bash_history\" \"export HISTSIZE=20000\" \"export HISTFILESIZE=20000\" \"shopt -s histappend\" \"PROMPT_COMMAND=\\\"history -a; history -n\\\"\" >> /home/ros/.bashrc; fi; if ! grep -q \"# devcontainer user env\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer user env\" \"export PATH=\\\"/home/ros/.local/bin:$PATH\\\"\" >> /home/ros/.bashrc; fi'",
+    "remoteUser": "ros",
+    // Set *default* container specific settings.json values on container create.
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "althack.ament-task-provider",
+                "betwo.b2-catkin-tools",
+                "DotJoshJohnson.xml",
+                "ms-azuretools.vscode-docker",
+                "ms-python.autopep8",
+                "ms-python.python",
+                "ms-vscode.cpptools",
+                "Ranch-Hand-Robotics.rde-pack",
+                "redhat.vscode-yaml",
+                "streetsidesoftware.code-spell-checker",
+                "twxs.cmake",
+                "yzhang.markdown-all-in-one",
+                "zachflower.uncrustify"
+            ]
+        }
+    }
 }
