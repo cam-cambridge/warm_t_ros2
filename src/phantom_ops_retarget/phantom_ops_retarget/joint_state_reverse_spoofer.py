@@ -1,20 +1,11 @@
-import json
+#!/usr/bin/env python3
+
+# ROS2 node that listens to /NS_1/franka/joint_states, renames joints, and republishes to
+# /joint_states.
 
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-
-#!/usr/bin/env python3
-# File: /workspaces/vscode_ros2_workspace/src/phantom_ops_retarget/phantom_ops_retarget/joint_state_spoofer.py
-#
-# ROS2 node that listens to /joint_state, renames joints, and republishes to
-# /NS_1/franka/joint_states.
-#
-# Usage:
-# - By default this node will prefix each incoming joint name with "NS_1/franka/".
-# - To provide an explicit mapping, set the `name_map` parameter to a JSON object
-#   mapping original_name -> new_name, e.g. '{"joint1":"franka_joint1","joint2":"franka_joint2"}'
-# - You can also set `prefix` parameter to change the default prefix behavior.
 
 
 class JointStateSpoofer(Node):
