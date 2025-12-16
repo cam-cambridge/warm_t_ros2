@@ -8,7 +8,6 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    ros_distro = os.environ.get("ROS_DISTRO", "humble")
     rosbag_path = f"/workspaces/vscode_ros2_workspace/data/opti_upper_body_test_1"
     rosbag_play = ExecuteProcess(
         cmd=["ros2", "bag", "play", rosbag_path, "--loop"],

@@ -27,7 +27,16 @@ def make_sim_node(context):
         remappings=remapping,
         parameters=[{"control_mode": sim_control_mode}],
     )
-    return [sim_node]
+
+    joint_state_spoofer_node = Node(
+        package="phantom_ops_retarget",
+        executable="joint_state_spoofer",
+        name="joint_state_spoofer",
+        output="screen",
+        emulate_tty=True,
+    )
+
+    return [sim_node, joint_state_spoofer_node]
 
 
 def generate_launch_description():

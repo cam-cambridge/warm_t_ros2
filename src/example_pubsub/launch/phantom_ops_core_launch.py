@@ -32,14 +32,6 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
-    joint_state_spoofer_node = Node(
-        package="phantom_ops_retarget",
-        executable="joint_state_spoofer",
-        name="joint_state_spoofer",
-        output="screen",
-        emulate_tty=True,
-    )
-
     urdf = os.path.join(
         get_package_share_directory("panda_ros2_gazebo"),
         "description/models/panda/",
@@ -86,7 +78,6 @@ def generate_launch_description():
             julia_process,
             filter_node,
             retarget_node,
-            joint_state_spoofer_node,
             IncludeLaunchDescription(FrontendLaunchDescriptionSource(_xml_launch_path)),
         ]
     )

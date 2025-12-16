@@ -8,14 +8,6 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    ros_distro = os.environ.get("ROS_DISTRO", "humble")
-    rosbag_path = f"/workspaces/vscode_ros2_workspace/data/opti_upper_body_test_1"
-    rosbag_play = ExecuteProcess(
-        cmd=["ros2", "bag", "play", rosbag_path, "--loop"],
-        output="screen",
-        emulate_tty=True,
-    )
-
     opti_track_adaptor_node = Node(
         package="example_pubsub",
         executable="opti_track_adaptor",
@@ -67,14 +59,5 @@ def generate_launch_description():
                     )
                 )
             ),
-            # IncludeLaunchDescription(
-            #     PythonLaunchDescriptionSource(
-            #         os.path.join(
-            #             get_package_share_directory("example_pubsub"),
-            #             "launch",
-            #             "maniskill_sim_launch.py",
-            #         )
-            #     )
-            # ),
         ]
     )
