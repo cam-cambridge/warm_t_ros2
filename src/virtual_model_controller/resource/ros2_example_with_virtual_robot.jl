@@ -34,6 +34,7 @@ const Node = pyimport("rclpy.node").Node
 # --- ROS 2 Message Types ---
 const JointState = pyimport("sensor_msgs.msg").JointState
 const Float64MultiArray = pyimport("std_msgs.msg").Float64MultiArray
+const MarkerArray = pyimport("visualization_msgs.msg").MarkerArray
 
 const DESIRED_JOINT_ORDER = [
         "fr3_joint1",
@@ -48,87 +49,121 @@ const DESIRED_JOINT_ORDER = [
 # The Channel is typed to our custom struct
 state_channel = Channel{Vector{Float64}}(1)
 target_channel = Channel{Vector{Float64}}(1)
+tether_points_channel = Channel{Vector{Tuple{String, SVector{3, Float64}}}}(1)
 
-# # --- VMRobotControl Setup ---
+# --- 3. The Callback (Producer) ---
+# KEEPS IT SIMPLE! Just convert and send.
+function joint_state_callback(pymsg, state_channel::Channel{Vector{Float64}})
 
-try
-    FileIO.add_format(format"DAE", (), ".dae", [:DigitalAssetExchangeFormatIO => UUID("43182933-f65b-495a-9e05-4d939cea427d")])
-catch
+    local names::Vector{String}
+    local positions::Vector{Float64}
+    local velocities::Vector{Float64}
+
+    # 1. Convert ALL required data from Python types
+    names = pyconvert(Vector{String}, pymsg.name)
+    positions = pyconvert(Vector{Float64}, pymsg.position)
+    velocities = pyconvert(Vector{Float64}, pymsg.velocity)
+
+    try
+        # 2. Create lookup maps (Dictionaries)
+        #    This maps each joint name to its current position and velocity
+        pos_map = Dict(zip(names, positions))
+        vel_map = Dict(zip(names, velocities))
+
+        # 3. Pre-allocate the 14-element array
+        state_array = Vector{Float64}(undef, 14)
+
+        # 4. Fill the array in the correct order
+        for (i, joint_name) in enumerate(DESIRED_JOINT_ORDER)
+            # Check if the joint exists in our map (prevents KeyErrors)
+            if !haskey(pos_map, joint_name) || !haskey(vel_map, joint_name)
+                @warn "Joint '$joint_name' not found in received message. Skipping."
+                return
+            end
+
+            # Assign position
+            state_array[i] = pos_map[joint_name]
+
+            # Assign velocity (offset by 7)
+            state_array[i + 7] = vel_map[joint_name]
+        end
+        put!(state_channel, state_array)
+
+    catch e
+        println("Error in callback while creating array:")
+        showerror(stdout, e)
+    end
 end
-cfg = URDFParserConfig(;suppress_warnings=true) # This is just to hide warnings about unsupported URDF features
-module_path = joinpath(splitpath(splitdir(pathof(VMRobotControl))[1])[1:end-1])
-robot = parseURDF(joinpath(module_path, "URDFs/franka_description/urdfs/fr3.urdf"), cfg)
 
-add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
 
-joint_limits = cfg.joint_limits
-for i in 1:7
-    limits = joint_limits["fr3_joint$i"]
-    add_coordinate!(robot, JointSubspace("fr3_joint$i"); id="J$i")
-    add_component!(robot, TanhDamper(0.5, 0.5, "J$i"); id="Joint damper $i")
-    add_deadzone_springs!(robot, 20.0, (limits.lower + 0.1, limits.upper - 0.1), "J$i")
+function target_callback(pymsg, target_channel::Channel{Vector{Float64}})
+
+    local target::Vector{Float64}
+
+    target = pyconvert(Vector{Float64}, pymsg.data)
+
+    try
+        # 3. Pre-allocate the 14-element array
+        target_array = Vector{Float64}(undef, length(target))
+        target_array .= target
+        if isready(target_channel)
+            take!(target_channel)
+        end
+        put!(target_channel, target_array)
+    catch e
+        println("Error in callback while creating array:")
+        showerror(stdout, e)
+    end
 end
 
-add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.0, 0.0, 0.0)); id="TCP position")
+function robot_tether_points_callback(pymsg, tether_points_channel::Channel{Vector{Tuple{String, SVector{3, Float64}}}})
 
-vm_robot = deepcopy(robot)
+    # println("Received tether points message with ", pymsg.markers.__len__(), " markers.")
+    # local points::Vector{Float64}
 
-vms = VirtualMechanismSystem("franka_impedance_control", robot, vm_robot)
-vm = vms.virtual_mechanism
-root = root_frame(vms.robot)
+    # num_markers = Int(pymsg.markers.__len__())
+    # points = Float64[]
+    tether_points = Vector{Tuple{String, SVector{3, Float64}}}()
+    for marker in pymsg.markers
+        x = pyconvert(Float64, marker.pose.position.x)
+        y = pyconvert(Float64, marker.pose.position.y)
+        z = pyconvert(Float64, marker.pose.position.z)
+        frame_id = pyconvert(String, marker.header.frame_id)
 
-# set target position
-add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.4, 0.0, 0.4))); id="Target position")
-
-# --- Virtual Mechanism Setup ---
-for robot_type in ["robot", "virtual_mechanism"]
-    # define positional error
-    add_coordinate!(vms, CoordDifference(".$robot_type.TCP position", "Target position"); id="$robot_type Position error")
-
-    # attach virtual components to positional error
-    K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-    add_component!(vms, TanhSpring("$robot_type Position error"; max_force=50.0, stiffness=1000.0); id="$robot_type Linear Spring")
-    D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
-    add_component!(vms, LinearDamper(10.0, "$robot_type Position error"); id="$robot_type Linear Damper")
-end
-
-# --- Control Logic Functions ---
-# These functions now read from/write to the shared control_args dictionary
-
-function f_setup(cache)
-    fr3_coords_ids = Any[]
-    for i in 1:7
-        push!(fr3_coords_ids, get_compiled_coordID(cache, ".virtual_mechanism.J$i"))
+        push!(tether_points, (frame_id, SVector(x, y, z)))
+    #     push!(points, marker.pose.position.x)
+    #     push!(points, marker.pose.position.y)
+    #     push!(points, marker.pose.position.z)
+        # println("frame $frame_id at position: (", marker.pose.position.x, ", ", marker.pose.position.y, ", ", marker.pose.position.z, ")")
     end
 
-    # This function populates the shared dictionary with initial values
-    target_position = get_compiled_coordID(cache, "Target position")
-    tcp_position = get_compiled_coordID(cache, ".robot.TCP position")
-    tcp_position_virtual = get_compiled_coordID(cache, ".virtual_mechanism.TCP position")
-    return fr3_coords_ids, target_position, tcp_position, tcp_position_virtual
-end
-
-function f_control(cache, t, args, dt)
-    fr3_coords_ids, target_position, tcp_position , tcp_position_virtual = args
-    if isready(target_channel)
-        new_target = take!(target_channel)
-        l = length(new_target)
-        cache[target_position].coord_data.val[] = SVector(new_target[l-2], new_target[l-1], new_target[l])
+    try
+        if isready(tether_points_channel)
+            take!(tether_points_channel)
+        end
+        # println("Putting tether points dictionary with ", length(tether_points), " entries into channel.")
+        put!(tether_points_channel, tether_points)
+    catch e
+        println("Error in callback while creating dictionary:")
+        showerror(stdout, e)
     end
-    # print("Current TCP position: ", configuration(cache, tcp_position), "\n")
-    # println(_generalized_force!(virtual_mechanism_cache(cache)))
+
+    # try
+    #     # 3. Pre-allocate the array
+    #     points_array = Vector{Float64}(undef, length(points))
+    #     points_array .= points
+    #     if isready(tether_points_channel)
+    #         take!(tether_points_channel)
+    #     end
+    #     put!(tether_points_channel, points_array)
+    # catch e
+    #     println("Error in callback while creating array:")
+    #     showerror(stdout, e)
+    # end
 end
 
 
-function ros_vm_controller(
-        vms,
-        qᵛ;
-        gravity=VMRobotControl.DEFAULT_GRAVITY,
-        f_setup=VMRobotControl.DEFAULT_F_SETUP,
-        f_control=VMRobotControl.DEFAULT_F_CONTROL,
-        E_max=100.0,
-    )
-
+function setup_ros()
     rclpy.init()
     node = nothing
 
@@ -160,6 +195,14 @@ function ros_vm_controller(
             10
         )
 
+        tether_points_callback_wrapper = (tether_msg) -> robot_tether_points_callback(tether_msg, tether_points_channel)
+        tether_points_sub = node.create_subscription(
+            MarkerArray,
+            "NS_1/franka/robot_tether_points",
+            tether_points_callback_wrapper,
+            10
+        )
+
         target_callback_wrapper = (target_msg) -> target_callback(target_msg, target_channel)
 
         sub_target = node.create_subscription(
@@ -170,10 +213,169 @@ function ros_vm_controller(
         )
 
         println("Starting ROS 2 spin in a background task...")
-        ros_task = @async rclpy.spin(node)
-
+        ros_task = Threads.@spawn begin
+            try
+                rclpy.spin(node)
+            catch e
+                println("Exception caught in ROS spin task:")
+                showerror(stdout, e)
+            end
+        end
         println("Main Julia loop is running. Waiting for data...")
 
+        return ros_task, joint_state_publisher, torque_publisher, node
+    catch e
+        println("Exception caught during ROS setup:")
+        showerror(stdout, e)
+        if !isnothing(node)
+            node.destroy_node()
+        end
+        rclpy.shutdown()
+        rethrow(e)
+    end
+end
+
+
+ros_task, joint_state_publisher, torque_publisher, node = setup_ros()
+
+# # --- VMRobotControl Setup ---
+
+try
+    FileIO.add_format(format"DAE", (), ".dae", [:DigitalAssetExchangeFormatIO => UUID("43182933-f65b-495a-9e05-4d939cea427d")])
+catch
+end
+cfg = URDFParserConfig(;suppress_warnings=true) # This is just to hide warnings about unsupported URDF features
+module_path = joinpath(splitpath(splitdir(pathof(VMRobotControl))[1])[1:end-1])
+robot = parseURDF(joinpath(module_path, "URDFs/franka_description/urdfs/fr3.urdf"), cfg)
+
+add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
+
+joint_limits = cfg.joint_limits
+for i in 1:7
+    limits = joint_limits["fr3_joint$i"]
+    add_coordinate!(robot, JointSubspace("fr3_joint$i"); id="J$i")
+    add_component!(robot, TanhDamper(0.5, 0.5, "J$i"); id="Joint damper $i")
+    add_deadzone_springs!(robot, 20.0, (limits.lower + 0.1, limits.upper - 0.1), "J$i")
+end
+
+tether_points = take!(tether_points_channel)
+println("Tether points received: ", length(tether_points))
+
+i = 1
+for (frame_id, position) in tether_points
+    frame_id = replace(frame_id, "panda" => "fr3")
+    println("Adding tether point $i at frame $frame_id at position $position")
+    add_coordinate!(robot, FramePoint(frame_id, position); id="Tether point $i")
+    global i += 1
+end
+
+add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.0, 0.0, 0.1034)); id="TCP position")
+add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.,  0.08, 0.0)); id="L TCP")
+add_coordinate!(robot, FramePoint("fr3_link8", SVector(0., -0.08, 0.0)); id="R TCP")
+
+vm_robot = deepcopy(robot)
+
+vms = VirtualMechanismSystem("franka_impedance_control", robot, vm_robot)
+vm = vms.virtual_mechanism
+root = root_frame(vms.robot)
+
+num_tether_points = i - 1
+
+# set target position
+# add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.4, 0.0, 0.4))); id="Target position")
+for i in 1:num_tether_points
+    add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.4 + 0.01*i, 0.0, 0.4))); id="Target position $i")
+end
+
+offset_repulsion = 0.01
+add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.2, 0.2, offset_repulsion))); id="TCP repulsion point 1")
+add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.2, 0.2, offset_repulsion))); id="TCP repulsion point 2")
+
+# --- Virtual Mechanism Setup ---
+for robot_type in ["robot", "virtual_mechanism"]
+    for i in 1:num_tether_points
+        # define positional error
+        add_coordinate!(vms, CoordDifference(".$robot_type.Tether point $i", "Target position $i"); id="$robot_type Position error $i")
+
+        # attach virtual components to positional error
+        max_force = 10.0
+        stiffness = 1000.0
+        add_component!(vms, TanhSpring("$robot_type Position error $i"; max_force=max_force, stiffness=stiffness); id="$robot_type Spring $i")
+        D = 5.0
+        add_component!(vms, LinearDamper(D, "$robot_type Position error $i"); id="$robot_type Linear Damper $i")
+    end
+    println("Added tether point virtual components to $robot_type")
+end
+
+max_force_repulsion = 50.0
+add_coordinate!(vms, CoordDifference(".robot.TCP position", "TCP repulsion point 1"); id="robot repulsion error")
+add_component!(vms, GaussianSpring("robot repulsion error"; max_force=-max_force_repulsion, width=0.01); id="robot repulsion spring")
+
+add_coordinate!(vms, CoordDifference(".virtual_mechanism.TCP position", "TCP repulsion point 2"); id="virtual robot repulsion error")
+add_component!(vms, GaussianSpring("virtual robot repulsion error"; max_force=-max_force_repulsion, width=0.01); id="virtual robot repulsion spring")
+
+# --- Control Logic Functions ---
+# These functions now read from/write to the shared control_args dictionary
+
+function f_setup(cache)
+    fr3_coords_ids = Any[]
+    for i in 1:7
+        push!(fr3_coords_ids, get_compiled_coordID(cache, ".virtual_mechanism.J$i"))
+    end
+
+    # This function populates the shared dictionary with initial values
+    target_positions = Any[]
+    for i in 1:num_tether_points
+        target_coord_id = get_compiled_coordID(cache, "Target position $i")
+        push!(target_positions, target_coord_id)
+    end
+
+    # target_position = get_compiled_coordID(cache, "Target position")
+    tcp_position = get_compiled_coordID(cache, ".robot.TCP position")
+    tcp_position_virtual = get_compiled_coordID(cache, ".virtual_mechanism.TCP position")
+    repulsion_position = get_compiled_coordID(cache, "TCP repulsion point 1")
+    repulsion_position_virtual = get_compiled_coordID(cache, "TCP repulsion point 2")
+    return fr3_coords_ids, target_positions, tcp_position, tcp_position_virtual, repulsion_position, repulsion_position_virtual
+end
+global counter = 0
+
+function f_control(cache, t, args, dt)
+    fr3_coords_ids, target_positions, tcp_position , tcp_position_virtual, repulsion_position, repulsion_position_virtual = args
+    global counter
+    if isready(target_channel)
+        new_target = take!(target_channel)
+        l = length(new_target)
+
+        for i in 1:Int(l/3)
+            idx = (i-1)*3 + 1
+            cache[target_positions[i]].coord_data.val[] = SVector(new_target[idx], new_target[idx+1], new_target[idx+2])
+        end
+    end
+    tcp_pos = configuration(cache, tcp_position)
+    tcp_pos_virtual = configuration(cache, tcp_position_virtual)
+    cache[repulsion_position].coord_data.val[] = SVector(tcp_pos[1], tcp_pos[2], offset_repulsion)
+    cache[repulsion_position_virtual].coord_data.val[] = SVector(tcp_pos_virtual[1], tcp_pos_virtual[2], offset_repulsion)
+    if counter % 20 == 0
+        println("Time: ", t)
+        println("Virtual robot tcp position: ", tcp_pos_virtual, "\n")
+        counter = 0
+    end
+    counter += 1
+    # print("Current TCP position: ", configuration(cache, tcp_position), "\n")
+    # println(_generalized_force!(virtual_mechanism_cache(cache)))
+end
+
+
+function ros_vm_controller(
+        vms,
+        qᵛ;
+        gravity=VMRobotControl.DEFAULT_GRAVITY,
+        f_setup=VMRobotControl.DEFAULT_F_SETUP,
+        f_control=VMRobotControl.DEFAULT_F_CONTROL,
+        E_max=200.0,
+    )
+
+    try
         control_cache = new_control_cache(vms, qᵛ, gravity)
 
         let # Set initial joint state in cache
@@ -251,6 +453,7 @@ function ros_vm_controller(
             control_func!(t, dt)
             t = t + dt
         end
+        print("ending main control loop...\n")
     catch e
         println("Exception caught in main loop:")
         showerror(stdout, e)
@@ -261,80 +464,15 @@ function ros_vm_controller(
         # end
     finally
         # Cleanup
-        println("Destroying node and shutting down rclpy.")
-        if !isnothing(node)
-            node.destroy_node()
-        end
+        # println("Destroying node and shutting down rclpy.")
+        # if !isnothing(node)
+        #     node.destroy_node()
+        # end
         rclpy.shutdown()
     end
 end
 
 
-# --- 3. The Callback (Producer) ---
-# KEEPS IT SIMPLE! Just convert and send.
-function joint_state_callback(pymsg, state_channel::Channel{Vector{Float64}})
-
-    local names::Vector{String}
-    local positions::Vector{Float64}
-    local velocities::Vector{Float64}
-
-    # 1. Convert ALL required data from Python types
-    names = pyconvert(Vector{String}, pymsg.name)
-    positions = pyconvert(Vector{Float64}, pymsg.position)
-    velocities = pyconvert(Vector{Float64}, pymsg.velocity)
-
-    try
-        # 2. Create lookup maps (Dictionaries)
-        #    This maps each joint name to its current position and velocity
-        pos_map = Dict(zip(names, positions))
-        vel_map = Dict(zip(names, velocities))
-
-        # 3. Pre-allocate the 14-element array
-        state_array = Vector{Float64}(undef, 14)
-
-        # 4. Fill the array in the correct order
-        for (i, joint_name) in enumerate(DESIRED_JOINT_ORDER)
-            # Check if the joint exists in our map (prevents KeyErrors)
-            if !haskey(pos_map, joint_name) || !haskey(vel_map, joint_name)
-                @warn "Joint '$joint_name' not found in received message. Skipping."
-                return
-            end
-
-            # Assign position
-            state_array[i] = pos_map[joint_name]
-
-            # Assign velocity (offset by 7)
-            state_array[i + 7] = vel_map[joint_name]
-        end
-        put!(state_channel, state_array)
-
-    catch e
-        println("Error in callback while creating array:")
-        showerror(stdout, e)
-    end
-end
-
-
-function target_callback(pymsg, target_channel::Channel{Vector{Float64}})
-
-    local target::Vector{Float64}
-
-    target = pyconvert(Vector{Float64}, pymsg.data)
-
-    try
-        # 3. Pre-allocate the 14-element array
-        target_array = Vector{Float64}(undef, length(target))
-        target_array .= target
-        if isready(target_channel)
-            take!(target_channel)
-        end
-        put!(target_channel, target_array)
-    catch e
-        println("Error in callback while creating array:")
-        showerror(stdout, e)
-    end
-end
-
 cvms = compile(vms)
 qᵛ = [0.0, pi/4, 0.0, -pi/4, 0.0, 0.0, 0.0]
-ros_vm_controller(cvms, qᵛ; f_control, f_setup, E_max=100.0)
+ros_vm_controller(cvms, qᵛ; f_control, f_setup)
