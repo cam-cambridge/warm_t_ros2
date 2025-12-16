@@ -128,6 +128,10 @@ class PhantomOpsRetarget(Node):
         )
         self.teleop_gate = False
 
+        self.robot_arm_tether_target_pub = self.create_publisher(
+            MarkerArray, "NS_1/franka/robot_tether_points", qos
+        )
+
     def teleop_gate_callback(self, request, response):
         new_state = "opened" if not self.teleop_gate else "closed"
         self.get_logger().info(f"Teleop gate {new_state}.")
@@ -269,7 +273,7 @@ class PhantomOpsRetarget(Node):
         self._publish_pos(left_new_poses, msg.header, side="left")
         self._publish_pos(right_new_poses, msg.header, side="right")
 
-        # sample 10 teather points along each arm and publish as target
+        # sample 10 tether points along each arm and publish as target
         n_points = 10
         distances_along_arm = (
             np.linspace(0, 1, num=n_points + 1)[1:] * self.robot_arm_length
@@ -279,7 +283,7 @@ class PhantomOpsRetarget(Node):
         right_arm_scaled_cumulative_length = (
             right_arm_cumulative_length * right_arm_length_scale_factor
         )
-        teather_points_right = []
+        tether_points_right = []
         for d in distances_along_arm:
             segment_index = np.searchsorted(right_arm_scaled_cumulative_length, d)
             if segment_index == len(right_arm_scaled_cumulative_length):
@@ -304,14 +308,14 @@ class PhantomOpsRetarget(Node):
                 if segment_index > 0
                 else 0
             )
-            teather_point = (
+            tether_point = (
                 segment_start
                 + (d_in_seg / np.linalg.norm(segment_vector)) * segment_vector
             )
-            teather_points_right.append(teather_point)
+            tether_points_right.append(tether_point)
 
         ma = MarkerArray()
-        for i, point in enumerate(teather_points_right):
+        for i, point in enumerate(tether_points_right):
             m = Marker()
             m.header = msg.header
             m.type = Marker.SPHERE
@@ -324,7 +328,7 @@ class PhantomOpsRetarget(Node):
             m.color.g = 0.5
             m.color.b = 0.0
             m.id = i
-            m.ns = "right_arm_teather_points"
+            m.ns = "right_arm_tether_points"
             m.pose.position.x = point[0]
             m.pose.position.y = point[1]
             m.pose.position.z = point[2]
@@ -357,7 +361,8 @@ class PhantomOpsRetarget(Node):
                 )
             except Exception as e:
                 self.get_logger().warn(
-                    f"Failed to lookup transform for {link_name}: {e}"
+                    f"Failed to lookup transform for {link_name}: {e}",
+                    throttle_duration_sec=1,
                 )
                 return
 
@@ -408,7 +413,7 @@ class PhantomOpsRetarget(Node):
                 m.header = Header()
                 m.header.frame_id = segment_base_name
                 m.header.stamp = self.get_clock().now().to_msg()
-                m.ns = "robot_arm_teather_points"
+                m.ns = "robot_arm_tether_points"
                 m.id = i
                 m.type = Marker.CUBE
                 m.action = Marker.ADD
@@ -426,10 +431,11 @@ class PhantomOpsRetarget(Node):
 
             except Exception as e:
                 self.get_logger().warn(
-                    f"Failed to lookup transform for joint frame: {e}"
+                    f"Failed to lookup transform for joint frame: {e}",
+                    throttle_duration_sec=1,
                 )
 
-        self.marker_pub.publish(ma)
+        self.robot_arm_tether_target_pub.publish(ma)
 
         # publish right hand wrist pos to /target_from_ros
         if self.teleop_gate:
@@ -443,14 +449,14 @@ class PhantomOpsRetarget(Node):
                     "world", msg.header.frame_id, rclpy.time.Time()
                 )
                 target_msg = Float64MultiArray()
-                for teather_point in teather_points_right:
+                for tether_point in tether_points_right:
                     point_stamped = tf2_geometry_msgs.do_transform_point(
                         PointStamped(
                             header=Header(frame_id=msg.header.frame_id),
                             point=Point(
-                                x=teather_point[0],
-                                y=teather_point[1],
-                                z=teather_point[2],
+                                x=tether_point[0],
+                                y=tether_point[1],
+                                z=tether_point[2],
                             ),
                         ),
                         transform,
