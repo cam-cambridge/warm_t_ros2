@@ -77,22 +77,20 @@ vms = VirtualMechanismSystem("franka_impedance_control", robot, vm_robot)
 vm = vms.virtual_mechanism
 root = root_frame(vms.robot)
 
-# We will now update this "Target position" from a ROS topic
+# set target position
 add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.4, 0.0, 0.4))); id="Target position")
-add_coordinate!(vms, CoordDifference(".robot.TCP position", "Target position"); id="Position error")
 
-K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-add_component!(vms, TanhSpring("Position error"; max_force=50.0, stiffness=1000.0); id="Linear Spring")
-D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
-add_component!(vms, LinearDamper(10.0, "Position error"); id="Linear Damper")
+# --- Virtual Mechanism Setup ---
+for robot_type in ["robot", "virtual_mechanism"]
+    # define positional error
+    add_coordinate!(vms, CoordDifference(".$robot_type.TCP position", "Target position"); id="$robot_type Position error")
 
-add_coordinate!(vms, CoordDifference(".virtual_mechanism.TCP position", "Target position"); id="Virtual position error")
-
-K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
-add_component!(vms, TanhSpring("Virtual position error"; max_force=50.0, stiffness=3000.0); id="Virtual linear Spring")
-D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
-add_component!(vms, LinearDamper(20.0, "Virtual position error"); id="Virtual linear Damper")
-
+    # attach virtual components to positional error
+    K = SMatrix{3,3}(0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001)
+    add_component!(vms, TanhSpring("$robot_type Position error"; max_force=50.0, stiffness=1000.0); id="$robot_type Linear Spring")
+    D = SMatrix{3,3}(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0)
+    add_component!(vms, LinearDamper(10.0, "$robot_type Position error"); id="$robot_type Linear Damper")
+end
 
 # --- Control Logic Functions ---
 # These functions now read from/write to the shared control_args dictionary
@@ -325,7 +323,7 @@ function target_callback(pymsg, target_channel::Channel{Vector{Float64}})
 
     try
         # 3. Pre-allocate the 14-element array
-        target_array = Vector{Float64}(undef, 3)
+        target_array = Vector{Float64}(undef, length(target))
         target_array .= target
         if isready(target_channel)
             take!(target_channel)
