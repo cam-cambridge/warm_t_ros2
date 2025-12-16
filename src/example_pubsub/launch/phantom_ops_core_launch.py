@@ -40,7 +40,11 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
-    urdf = "/workspaces/vscode_ros2_workspace/src/panda_description/description/models/panda/panda.urdf"
+    urdf = os.path.join(
+        get_package_share_directory("panda_ros2_gazebo"),
+        "description/models/panda/",
+        "panda.urdf",
+    )
     robot_state_publisher_node = Node(
         package="robot_state_publisher",
         executable="robot_state_publisher",
