@@ -114,7 +114,8 @@ function f_control(cache, t, args, dt)
     fr3_coords_ids, target_position, tcp_position , tcp_position_virtual = args
     if isready(target_channel)
         new_target = take!(target_channel)
-        cache[target_position].coord_data.val[] = SVector(new_target[1], new_target[2], new_target[3])
+        l = length(new_target)
+        cache[target_position].coord_data.val[] = SVector(new_target[l-2], new_target[l-1], new_target[l])
     end
     # print("Current TCP position: ", configuration(cache, tcp_position), "\n")
     # println(_generalized_force!(virtual_mechanism_cache(cache)))
