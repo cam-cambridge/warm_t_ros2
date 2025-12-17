@@ -209,138 +209,103 @@ class PhantomOpsRetarget(Node):
 
         self.marker_pub.publish(marker_array)
 
-    def _cb_landmarks(self, msg: PoseArray):
-        if self.robot_arm_length is None:
-            self.get_logger().warn(
-                "Robot arm length not yet known; cannot retarget landmarks."
-            )
-            return
+    def process_one_arm(self, msg: PoseArray, side: str):
+        if side == "left":
+            arm_pose_indices = self.LEFT_ARM_POSE_INDEX
+        else:
+            arm_pose_indices = self.RIGHT_ARM_POSE_INDEX
 
-        left_hip_landmark = msg.poses[23]
-        right_hip_landmark = msg.poses[24]
+        hip_index = arm_pose_indices[0]
+        hip_landmark = msg.poses[hip_index]
 
-        # everything is relative to hip positions
-        left_arm_poses = [
-            relative_pos(msg.poses[i], left_hip_landmark)
-            for i in self.LEFT_ARM_POSE_INDEX
-        ]
-        right_arm_poses = [
-            relative_pos(msg.poses[i], right_hip_landmark)
-            for i in self.RIGHT_ARM_POSE_INDEX
-        ]
+        # get arm points relative to hip
+        arm_poses = [relative_pos(msg.poses[i], hip_landmark) for i in arm_pose_indices]
 
-        # calculate cumulative length of each arm
-        left_arm_xyz = np.array(
+        # extract just the xyz positions
+        arm_xyz = np.array(
             [
                 [pose.position.x, pose.position.y, pose.position.z]
-                for pose in left_arm_poses[:-2]
+                for pose in arm_poses[:-2]  # exclude hand poses
             ]
         )
-        right_arm_xyz = np.array(
-            [
-                [pose.position.x, pose.position.y, pose.position.z]
-                for pose in right_arm_poses[:-2]
-            ]
-        )
-        left_arm_segment_lengths = np.linalg.norm(
-            left_arm_xyz[1:] - left_arm_xyz[:-1], axis=1
-        )
-        right_arm_segment_lengths = np.linalg.norm(
-            right_arm_xyz[1:] - right_arm_xyz[:-1], axis=1
-        )
-        left_arm_cumulative_length = np.cumsum(left_arm_segment_lengths)
-        right_arm_cumulative_length = np.cumsum(right_arm_segment_lengths)
-        left_arm_length = left_arm_cumulative_length[-1]
-        right_arm_length = right_arm_cumulative_length[-1]
 
-        # scale factor to match robot length
-        left_arm_length_scale_factor = (
-            (self.robot_arm_length / left_arm_length) if left_arm_length > 0 else 1.0
-        )
-        right_arm_length_scale_factor = (
-            (self.robot_arm_length / right_arm_length) if right_arm_length > 0 else 1.0
+        # calculate length of each arm segment
+        arm_segment_lengths = np.linalg.norm(arm_xyz[1:] - arm_xyz[:-1], axis=1)
+
+        # calculate cumulative length of the arm
+        arm_cumulative_length = np.cumsum(arm_segment_lengths)
+        arm_length = arm_cumulative_length[-1]
+
+        # calculate scale factor to match robot length
+        arm_length_scale_factor = (
+            (self.robot_arm_length / arm_length) if arm_length > 0 else 1.0
         )
         self.get_logger().debug(
-            f"Left arm length: {left_arm_length} meters, scale factor: {left_arm_length_scale_factor}"
-        )
-        self.get_logger().debug(
-            f"Right arm length: {right_arm_length} meters, scale factor: {right_arm_length_scale_factor}"
+            f"{side.capitalize()} arm length: {arm_length} meters, scale factor: {arm_length_scale_factor}"
         )
 
-        left_new_poses = scale_pos(left_arm_poses, left_arm_length_scale_factor)
-        right_new_poses = scale_pos(right_arm_poses, right_arm_length_scale_factor)
+        # scale arm poses
+        new_poses = scale_pos(arm_poses, arm_length_scale_factor)
 
-        self._publish_pos(left_new_poses, msg.header, side="left")
-        self._publish_pos(right_new_poses, msg.header, side="right")
+        # publish scaled arm poses
+        self._publish_pos(new_poses, msg.header, side=side)
 
-        # sample 10 tether points along each arm and publish as target
-        n_points = 10
+        return new_poses
+
+    def sample_tether_points_along_arm(self, scaled_arm_poses, n_points=10):
+        # calculate the distance along the arm where the tether points should be sampled
         distances_along_arm = (
             np.linspace(0, 1, num=n_points + 1)[1:] * self.robot_arm_length
         )  # assume scaled arm is same length as robot arm
 
-        # print("right arm cumulative length:", right_arm_cumulative_length)
-        right_arm_scaled_cumulative_length = (
-            right_arm_cumulative_length * right_arm_length_scale_factor
+        # extract just the xyz positions
+        arm_xyz = np.array(
+            [
+                [pose.position.x, pose.position.y, pose.position.z]
+                for pose in scaled_arm_poses
+            ]
         )
-        tether_points_right = []
+
+        # calculate length of each arm segment
+        arm_segment_lengths = np.linalg.norm(arm_xyz[1:] - arm_xyz[:-1], axis=1)
+
+        # calculate cumulative length of the arm
+        arm_cumulative_length = np.cumsum(arm_segment_lengths)
+
+        tether_points = []
+        segment_indices = []
         for d in distances_along_arm:
-            segment_index = np.searchsorted(right_arm_scaled_cumulative_length, d)
-            if segment_index == len(right_arm_scaled_cumulative_length):
+            segment_index = np.searchsorted(arm_cumulative_length, d)
+            if segment_index == len(arm_cumulative_length):
                 segment_index -= 1  # clamp to last segment if at the end
+            segment_indices.append(segment_index)
             segment_start = np.array(
                 [
-                    right_new_poses[segment_index].position.x,
-                    right_new_poses[segment_index].position.y,
-                    right_new_poses[segment_index].position.z,
+                    arm_xyz[segment_index][0],
+                    arm_xyz[segment_index][1],
+                    arm_xyz[segment_index][2],
                 ]
             )
             segment_end = np.array(
                 [
-                    right_new_poses[segment_index + 1].position.x,
-                    right_new_poses[segment_index + 1].position.y,
-                    right_new_poses[segment_index + 1].position.z,
+                    arm_xyz[segment_index + 1][0],
+                    arm_xyz[segment_index + 1][1],
+                    arm_xyz[segment_index + 1][2],
                 ]
             )
             segment_vector = segment_end - segment_start
             d_in_seg = d - (
-                right_arm_scaled_cumulative_length[segment_index - 1]
-                if segment_index > 0
-                else 0
+                arm_cumulative_length[segment_index - 1] if segment_index > 0 else 0
             )
             tether_point = (
                 segment_start
                 + (d_in_seg / np.linalg.norm(segment_vector)) * segment_vector
             )
-            tether_points_right.append(tether_point)
+            tether_points.append(tether_point)
 
-        ma = MarkerArray()
-        for i, point in enumerate(tether_points_right):
-            m = Marker()
-            m.header = msg.header
-            m.type = Marker.SPHERE
-            m.action = Marker.ADD
-            m.scale.x = 0.04
-            m.scale.y = 0.04
-            m.scale.z = 0.04
-            m.color.a = 1.0
-            m.color.r = 1.0
-            m.color.g = 0.5
-            m.color.b = 0.0
-            m.id = i
-            m.ns = "right_arm_tether_points"
-            m.pose.position.x = point[0]
-            m.pose.position.y = point[1]
-            m.pose.position.z = point[2]
-            ma.markers.append(m)
-        self.marker_pub.publish(ma)
+        return tether_points, segment_indices
 
-        # calculate corresponding target points on the robot arm
-        robot_segment_lengths = np.linalg.norm(
-            self.urdf_poses[1:] - self.urdf_poses[:-1], axis=1
-        )
-        robot_cumulative_lengths = np.cumsum(robot_segment_lengths)
-
+    def sample_tether_points_along_robot(self, n_points=10):
         # get current transforms of each robot link using tf
         link_poses = []
         for link_name in self.link_names:
@@ -348,108 +313,142 @@ class PhantomOpsRetarget(Node):
                 transform = self.tf_buffer.lookup_transform(
                     "world", link_name, rclpy.time.Time()
                 )
-                pos = np.array(
-                    [
-                        transform.transform.translation.x,
-                        transform.transform.translation.y,
-                        transform.transform.translation.z,
-                    ]
+                pos = Pose(
+                    position=Point(
+                        x=transform.transform.translation.x,
+                        y=transform.transform.translation.y,
+                        z=transform.transform.translation.z,
+                    ),
+                    orientation=transform.transform.rotation,
                 )
                 link_poses.append(pos)
                 self.get_logger().debug(
-                    f"TF Position of {link_name}: x={pos[0]}, y={pos[1]}, z={pos[2]}"
+                    f"TF Position of {link_name}: x={pos.position.x}, y={pos.position.y}, z={pos.position.z}"
                 )
             except Exception as e:
                 self.get_logger().warn(
                     f"Failed to lookup transform for {link_name}: {e}",
                     throttle_duration_sec=1,
                 )
-                return
+                return [], []
 
-        ma = MarkerArray()
+        tether_points, segment_indices = self.sample_tether_points_along_arm(
+            link_poses, n_points
+        )
+
         target_points = []
-        starting_joint_names = []
-        for i, d in enumerate(distances_along_arm):
-            segment_index = np.searchsorted(robot_cumulative_lengths, d)
-            if segment_index == len(robot_cumulative_lengths):
-                segment_index -= 1  # clamp to last segment if at the end
-
-            # self.get_logger().info(f"d: {d}, segment index: {segment_index}")
-            segment_base_name = self.link_names[segment_index]
-            segment_start = link_poses[segment_index]
-            segment_end = link_poses[segment_index + 1]
-            # self.get_logger().info(f"d: {d}, segment start: {segment_start}, segment end: {segment_end}")
-            segment_vector = segment_end - segment_start
-            d_in_seg = d - (
-                robot_cumulative_lengths[segment_index - 1] if segment_index > 0 else 0
-            )
-            target_point = (
-                segment_start
-                + (d_in_seg / np.linalg.norm(segment_vector)) * segment_vector
-            )
+        segment_names = []
+        for segment_index, tether_point in zip(segment_indices, tether_points):
+            link_name = self.link_names[segment_index]
 
             # transform target point from world frame into segment local frame
             transform = self.tf_buffer.lookup_transform(
-                segment_base_name, "world", rclpy.time.Time()
+                link_name, "world", rclpy.time.Time()
             )
             point_stamped = tf2_geometry_msgs.do_transform_point(
                 PointStamped(
                     header=Header(frame_id="world"),
                     point=Point(
-                        x=target_point[0],
-                        y=target_point[1],
-                        z=target_point[2],
+                        x=tether_point[0],
+                        y=tether_point[1],
+                        z=tether_point[2],
                     ),
                 ),
                 transform,
             ).point
             target_point = np.array([point_stamped.x, point_stamped.y, point_stamped.z])
             target_points.append(target_point)
+            segment_names.append(link_name)
 
-            try:
-                starting_joint_names.append(self.link_names[segment_index])
+        return target_points, segment_names
 
-                m = Marker()
-                m.header = Header()
-                m.header.frame_id = segment_base_name
-                m.header.stamp = self.get_clock().now().to_msg()
-                m.ns = "robot_arm_tether_points"
-                m.id = i
-                m.type = Marker.CUBE
-                m.action = Marker.ADD
-                m.scale.x = 0.04
-                m.scale.y = 0.04
-                m.scale.z = 0.04
-                m.color.a = 1.0
+    def visualise_tether_points(
+        self, msg: PoseArray, tether_points, side: str, frame_ids=[]
+    ):
+        ma = MarkerArray()
+        for i, point in enumerate(tether_points):
+            m = Marker()
+            m.header = Header()
+            m.header.stamp = msg.header.stamp
+            m.header.frame_id = (
+                msg.header.frame_id
+                if len(frame_ids) != len(tether_points)
+                else frame_ids[i]
+            )
+            m.type = Marker.SPHERE if "robot" not in side else Marker.CUBE
+            m.action = Marker.ADD
+            m.scale.x = 0.04
+            m.scale.y = 0.04
+            m.scale.z = 0.04
+            m.color.a = 1.0
+            if "left" in side:
+                m.color.r = 1.0
+                m.color.g = 0.5
+                m.color.b = 0.0
+            else:
                 m.color.r = 0.0
                 m.color.g = 0.5
                 m.color.b = 1.0
-                m.pose.position.x = target_point[0]
-                m.pose.position.y = target_point[1]
-                m.pose.position.z = target_point[2]
-                ma.markers.append(m)
+            m.ns = f"{side}_arm_tether_points"
+            m.id = i
+            m.pose.position.x = point[0]
+            m.pose.position.y = point[1]
+            m.pose.position.z = point[2]
+            ma.markers.append(m)
 
-            except Exception as e:
-                self.get_logger().warn(
-                    f"Failed to lookup transform for joint frame: {e}",
-                    throttle_duration_sec=1,
-                )
+        if "robot" in side:
+            self.robot_arm_tether_target_pub.publish(ma)
+        else:
+            self.marker_pub.publish(ma)
 
-        self.robot_arm_tether_target_pub.publish(ma)
-
-        # publish right hand wrist pos to /target_from_ros
-        if self.teleop_gate:
-            right_wrist_pos_index = self.RIGHT_ARM_POSE_INDEX.index(
-                self.RIGHT_WRIST_INDEX
+    def _cb_landmarks(self, msg: PoseArray):
+        if self.robot_arm_length is None:
+            self.get_logger().warn(
+                "Robot arm length not yet known; cannot retarget landmarks."
             )
-            right_wrist_pos = right_new_poses[right_wrist_pos_index]
-            # Transform wrist position from camera frame to world frame using tf
+            return
+
+        n_tether_points = 10
+        tether_data = {"left": {}, "right": {}}
+        for side in ["left", "right"]:
+            # filter, scale and translate arm poses
+            new_poses = self.process_one_arm(msg, side=side)
+            tether_data[side]["processed_arm_poses"] = new_poses
+            # sample 10 tether points along each arm and publish as target
+            tether_points, _ = self.sample_tether_points_along_arm(
+                new_poses[:-2], n_tether_points
+            )
+            tether_data[side]["sampled_tether_points"] = tether_points
+
+            # publish tether points as markers
+            self.visualise_tether_points(msg, tether_points, side)
+
+        # calculate corresponding target points on the robot arm
+        # do just right arm for now
+        target_points, segment_names = self.sample_tether_points_along_robot(
+            n_tether_points
+        )
+        tether_data["right"]["robot_target_points"] = target_points
+        tether_data["right"]["robot_target_segment_names"] = segment_names
+        # VM controller listens to this visualization topic for robot tether points
+        self.visualise_tether_points(
+            msg, target_points, "robot_right", frame_ids=segment_names
+        )
+
+        # publish right tether pos to /target_from_ros which is picked up by the VM controller
+        if self.teleop_gate:
+            right_tether_points = tether_data["right"][
+                "sampled_tether_points"
+            ]  # right arm tether points
+            # Transform tether positions from operator frame to world frame using tf
             try:
                 transform = self.tf_buffer.lookup_transform(
-                    "world", msg.header.frame_id, rclpy.time.Time()
+                    "world",
+                    msg.header.frame_id,
+                    rclpy.time.Time.from_msg(msg.header.stamp),
                 )
                 target_msg = Float64MultiArray()
-                for tether_point in tether_points_right:
+                for tether_point in right_tether_points:
                     point_stamped = tf2_geometry_msgs.do_transform_point(
                         PointStamped(
                             header=Header(frame_id=msg.header.frame_id),
@@ -465,9 +464,10 @@ class PhantomOpsRetarget(Node):
                         [point_stamped.x, point_stamped.y, point_stamped.z]
                     )
                 self.target_pub.publish(target_msg)
-                # self.get_logger().info(f'Publishing right wrist position: {right_wrist_pos}')
             except Exception as e:
-                self.get_logger().warn(f"Failed to transform wrist position: {e}")
+                self.get_logger().warn(
+                    f"Failed to transform wrist position: {e}", throttle_duration_sec=1
+                )
 
 
 def main(args=None):
