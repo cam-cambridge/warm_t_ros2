@@ -1,3 +1,4 @@
+import math
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -40,6 +41,12 @@ def make_sim_node(context):
         "panda.urdf",
     )
 
+    rotation = 90.0 / 180.0 * math.pi
+    translation = 0.75
+    robot_to_world = {
+        "robot1": [0.0, -translation, 0.0, rotation, 0.0, 0.0],
+        "robot2": [0.0, translation, 0.0, -rotation, 0.0, 0.0],
+    }
     for ns in ["robot1", "robot2"]:
         joint_state_spoofer_node = Node(
             package="phantom_ops_retarget",
@@ -65,8 +72,28 @@ def make_sim_node(context):
             namespace=ns,
         )
 
+        robot_to_world_node = Node(
+            package="tf2_ros",
+            executable="static_transform_publisher",
+            name="robot_to_world_broadcaster",
+            output="screen",
+            emulate_tty=True,
+            arguments=[
+                str(robot_to_world[ns][0]),
+                str(robot_to_world[ns][1]),
+                str(robot_to_world[ns][2]),
+                str(robot_to_world[ns][3]),
+                str(robot_to_world[ns][4]),
+                str(robot_to_world[ns][5]),
+                "world",
+                f"{ns}/world",
+            ],
+            namespace=ns,
+        )
+
         node_list.append(joint_state_spoofer_node)
         node_list.append(state_publisher_node)
+        node_list.append(robot_to_world_node)
 
     return node_list
 
