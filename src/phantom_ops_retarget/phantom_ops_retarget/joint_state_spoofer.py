@@ -15,13 +15,13 @@ class JointStateSpoofer(Node):
         # Subscriber listens to /joint_state (as requested)
         self.sub = self.create_subscription(
             JointState,
-            "/joint_states",
+            "joint_states",
             self.callback,
             10,
         )
 
         # Publisher publishes to /NS_1/franka/joint_states
-        self.pub = self.create_publisher(JointState, "/NS_1/franka/joint_states", 10)
+        self.pub = self.create_publisher(JointState, "NS_1/franka/joint_states", 10)
 
         self.get_logger().info("JointStateSpoofer started")
 

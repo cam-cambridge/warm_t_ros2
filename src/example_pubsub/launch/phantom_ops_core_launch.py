@@ -4,7 +4,6 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import ExecuteProcess, IncludeLaunchDescription
 from launch.launch_description_sources import FrontendLaunchDescriptionSource
-from launch.substitutions import Command
 from launch_ros.actions import Node
 
 # include an XML launch file from another package (adjust package/name as needed)
@@ -30,20 +29,6 @@ def generate_launch_description():
         name="receiver",
         output="screen",
         emulate_tty=True,
-    )
-
-    urdf = os.path.join(
-        get_package_share_directory("panda_ros2_gazebo"),
-        "description/models/panda/",
-        "panda.urdf",
-    )
-    robot_state_publisher_node = Node(
-        package="robot_state_publisher",
-        executable="robot_state_publisher",
-        name="robot_state_publisher",
-        output="screen",
-        emulate_tty=True,
-        parameters=[{"robot_description": Command(["xacro ", urdf])}],
     )
 
     filter_node = Node(
@@ -72,7 +57,6 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
-            robot_state_publisher_node,
             broadcaster_node,
             receiver_node,
             julia_process,

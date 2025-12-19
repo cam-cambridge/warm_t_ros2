@@ -1,4 +1,5 @@
 import time
+from pprint import pprint
 
 import gymnasium as gym
 import mani_skill.envs
@@ -49,26 +50,45 @@ class ManiSkillBridge(Node):
     def __init__(self):
         super().__init__("maniskil_bridge")
         qos = QoSProfile(depth=10)
-        self.joint_pub = self.create_publisher(JointState, "joint_states", qos)
         self.image_pub = self.create_publisher(Image, "camera/image_raw", qos)
-        # self.action_sub = self.create_subscription(
-        #     Float32MultiArray, 'action', self.action_callback, qos)
 
-        self.pos_command_sub = self.create_subscription(
-            JointState, "position_command", self.position_command_callback, qos
-        )
+        # create 2 sets of publishers and subscribers in case of bi-manual envs
+        self.joint_pubs = []
+        self.pos_command_subs = []
+        self.joint_torque_subs = []
+        self.action_pubs = []
 
-        self.joint_torque_sub = self.create_subscription(
-            Float64MultiArray, "joint_torque_command", self.joint_torque_callback, qos
-        )
+        for i in range(2):
+            ns = f"robot{i+1}"
+            self.joint_pubs.append(
+                self.create_publisher(JointState, f"{ns}/joint_states", qos)
+            )
 
-        self.action_pub = self.create_publisher(
-            Float32MultiArray, "action_applied", qos
-        )
+            self.pos_command_subs.append(
+                self.create_subscription(
+                    JointState,
+                    f"{ns}/position_command",
+                    lambda msg, i=i: self.position_command_callback(msg, i),
+                    qos,
+                )
+            )
 
-        self.pending_action = None
+            self.joint_torque_subs.append(
+                self.create_subscription(
+                    Float64MultiArray,
+                    f"{ns}/joint_torque_command",
+                    lambda msg, i=i: self.joint_torque_callback(msg, i),
+                    qos,
+                )
+            )
 
-        # publish at approx 10 Hz
+            self.action_pubs.append(
+                self.create_publisher(Float32MultiArray, f"{ns}/action_applied", qos)
+            )
+
+        self.pending_action = [None, None]  # for 2 arms
+
+        # Pull image from env and publish at fixed rate
         self.timer = self.create_timer(0.1, self._timer_cb)
         print("ManiSkill bridge node initialized.")
 
@@ -82,9 +102,23 @@ class ManiSkillBridge(Node):
         )
         self.get_logger().info(f"control_mode parameter: {self.control_mode}")
 
+        self.env_name_param = self.declare_parameter("env_name", "PickCube-v1")
+        self.env_name = self.env_name_param.get_parameter_value().string_value
+        self.get_logger().info(f"Environment name: {self.env_name}")
+
         self.get_logger().info("Initializing ManiSkill environment...")
         self.env = self._make_env()
         self.env.reset()
+
+        obs = self.env.get_obs()
+        self.robot_names = []
+        self.num_robots = 1
+        if "qpos" not in obs["agent"].keys():
+            # this is a multi-agent env; get robot names
+            # we assume there are 2 agents for now
+            self.num_robots = len(obs["agent"].keys())
+            self.robot_names = list(obs["agent"].keys())
+
         self._publish_joint_state()
         if self.env is None:
             self.get_logger().error("Could not create ManiSkill environment.")
@@ -108,7 +142,7 @@ class ManiSkillBridge(Node):
         # Try common creation patterns for ManiSkill envs
         try:
             env = gym.make(
-                "PickCube-v1",
+                self.env_name,
                 obs_mode="rgb",  # Options: "rgb", "pointcloud", "state"
                 control_mode=self.control_mode,
                 render_mode="rgb_array",  # For rendering observations
@@ -122,18 +156,18 @@ class ManiSkillBridge(Node):
 
         return None
 
-    def joint_torque_callback(self, msg: Float64MultiArray):
+    def joint_torque_callback(self, msg: Float64MultiArray, agent_idx=0):
         obs = self.env.get_obs()
         joint_vel = np.array(obs["agent"]["qvel"].cpu().numpy()[0][:7])
         joint_vel += np.array(msg.data[:7]) * 2
-        self.pending_action = joint_vel.tolist()
+        self.pending_action[agent_idx] = joint_vel.tolist()
         self._apply_action()
 
-    def position_command_callback(self, msg: JointState):
+    def position_command_callback(self, msg: JointState, agent_idx=0):
         # store pending action; will be applied on next timer tick
         try:
             arr = np.array(msg.position, dtype=np.float32)
-            self.pending_action = arr
+            self.pending_action[agent_idx] = arr
             self._apply_action()
             # self.get_logger().debug(f'Received action of length {len(arr)}')
         except Exception as e:
@@ -144,34 +178,58 @@ class ManiSkillBridge(Node):
         if self.env is None:
             return
         try:
-            if self.pending_action is not None:
-                action = np.array(list(self.pending_action) + [0])
-                self.pending_action = None
+            action = self.env.action_space.sample()  # default action
+            if self.num_robots == 1:
+                if self.pending_action[0] is not None:
+                    action = np.array(list(self.pending_action[0]) + [0])
+                    self.pending_action[0] = None
+                self.action_pubs[0].publish(Float32MultiArray(data=action))
             else:
-                action = self.env.action_space.sample()
-                obs = self.env.get_obs()
-                action = obs["agent"]["qpos"].cpu().numpy()[0][:8]
+                if any(self.pending_action[i] is None for i in range(2)):
+                    return
 
-            self.action_pub.publish(Float32MultiArray(data=action))
-            obs, reward, terminated, done, info = self.env.step(action)
+                for i, robot_name in enumerate(self.robot_names):
+                    a = np.array(list(self.pending_action[i]) + [0])
+                    action[robot_name] = a
+                    self.pending_action[i] = None
+                    self.action_pubs[i].publish(Float32MultiArray(data=a))
 
             self.action_count += 1
-
+            self.env.step(action)
             self._publish_joint_state()
+
         except Exception as e:
             self.get_logger().error(f"Error in _apply_action: {e}")
 
     def _publish_joint_state(self):
         obs = self.env.get_obs()
-        # publish joint state (try to get joint positions if env provides)
-        js = JointState()
-        js.header.stamp = self.get_clock().now().to_msg()
-        js.position = obs["agent"]["qpos"].cpu().numpy().tolist()[0]
-        js.name = [f"panda_joint{i+1}" for i in range(7)]
-        js.name.append("panda_finger_joint1")
-        js.name.append("panda_finger_joint2")
-        js.velocity = obs["agent"]["qvel"].cpu().numpy().tolist()[0]
-        self.joint_pub.publish(js)
+
+        joint_positions = []
+        if self.num_robots == 1:
+            joint_positions.append(
+                [
+                    obs["agent"]["qpos"].cpu().numpy().tolist()[0],
+                    obs["agent"]["qvel"].cpu().numpy().tolist()[0],
+                ]
+            )
+        else:
+            joint_positions = [
+                [
+                    obs["agent"][robot_name][key].cpu().numpy().tolist()[0]
+                    for key in ["qpos", "qvel"]
+                ]
+                for robot_name in self.robot_names
+            ]
+
+        for j, joint_pos in enumerate(joint_positions):
+            js = JointState()
+            js.header.stamp = self.get_clock().now().to_msg()
+            js.position = joint_pos[0]
+            js.name = [f"panda_joint{i+1}" for i in range(7)]
+            js.name.append("panda_finger_joint1")
+            js.name.append("panda_finger_joint2")
+            js.velocity = joint_pos[1]
+            self.joint_pubs[j].publish(js)
 
     def _timer_cb(self):
         # publish rendered image
