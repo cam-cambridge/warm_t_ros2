@@ -123,9 +123,11 @@ class ManiSkillBridge(Node):
         return None
 
     def joint_torque_callback(self, msg: Float64MultiArray):
-        joint_vel = np.array(self.last_joint_state.velocity[:7])
-        joint_vel += np.array(msg.data[:7])
+        obs = self.env.get_obs()
+        joint_vel = np.array(obs["agent"]["qvel"].cpu().numpy()[0][:7])
+        joint_vel += np.array(msg.data[:7]) * 2
         self.pending_action = joint_vel.tolist()
+        self._apply_action()
 
     def position_command_callback(self, msg: JointState):
         # store pending action; will be applied on next timer tick
@@ -172,7 +174,6 @@ class ManiSkillBridge(Node):
         self.joint_pub.publish(js)
 
     def _timer_cb(self):
-        # self.last_joint_state = js
         # publish rendered image
         try:
             # many environments support render(mode='rgb_array')
