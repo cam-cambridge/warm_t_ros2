@@ -16,22 +16,23 @@ class DynamicStaticTFPublisher(Node):
         super().__init__("dynamic_static_tf_publisher")
 
         # Declare parameters
-        self.declare_parameter("parent_frame", "world")
-        self.declare_parameter("child_frame", "target")
+        self.declare_parameter("robot_frame", "world")
+        self.declare_parameter("arm_frame", "target")
         self.declare_parameter("x", 0.0)
         self.declare_parameter("y", 0.0)
         self.declare_parameter("z", 0.0)
         self.declare_parameter("roll", 0.0)
         self.declare_parameter("pitch", 0.0)
         self.declare_parameter("yaw", 0.0)
+        self.declare_parameter("arm_pose_topic", "retarget_points_right")
 
         # Load parameters
-        self.parent_frame = self.get_parameter("parent_frame").value
-        self.child_frame = self.get_parameter("child_frame").value
+        self.robot_frame = self.get_parameter("robot_frame").value
+        self.arm_frame = self.get_parameter("arm_frame").value
 
         self.transform = TransformStamped()
-        self.transform.header.frame_id = self.parent_frame
-        self.transform.child_frame_id = self.child_frame
+        self.transform.header.frame_id = self.robot_frame
+        self.transform.child_frame_id = self.arm_frame
 
         # Static TF broadcaster
         self.broadcaster = StaticTransformBroadcaster(self)
@@ -57,7 +58,10 @@ class DynamicStaticTFPublisher(Node):
         self.get_logger().info("Dynamic static transform publisher started.")
 
         self.arm_pose_sub = self.create_subscription(
-            PoseArray, "retarget_points_right", self.arm_pose_callback, 10
+            PoseArray,
+            self.get_parameter("arm_pose_topic").value,
+            self.arm_pose_callback,
+            10,
         )
 
         self.arm_pose = None
@@ -86,13 +90,17 @@ class DynamicStaticTFPublisher(Node):
 
     def snap_callback(self, request, response):
         if self.arm_pose is None:
-            self.get_logger().warn("No arm pose received yet.")
-            return
+            error_msg = "No arm pose received yet."
+            self.get_logger().warn(error_msg)
+            response.success = False
+            response.message = error_msg
+            return response
 
         # get robot end effector position
         try:
+            robot_name = self.robot_frame.split("/")[0]
             transform = self.tf_buffer.lookup_transform(
-                self.parent_frame, "end_effector_frame", rclpy.time.Time()
+                self.robot_frame, f"{robot_name}/end_effector_frame", rclpy.time.Time()
             )
             robot_eef_position = transform.transform.translation
             human_hand_position = self.arm_pose.poses[-1].position

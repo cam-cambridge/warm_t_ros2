@@ -25,14 +25,15 @@ def generate_launch_description():
         ],
     )
 
-    world_to_opti_track_transform_publisher_node = Node(
+    robot1_to_left_arm_transform_node = Node(
         package="example_pubsub",
         executable="dynamic_static_transform_publisher",
-        name="dynamic_static_tf_opti_track_frame",
+        name="robot1_to_left_arm_transform_node",
         parameters=[
             {
-                "parent_frame": "world",
-                "child_frame": "opti_track_frame",
+                "robot_frame": "robot1/world",
+                "arm_frame": "left_arm/base_link",
+                "arm_pose_topic": "/retarget_points_left",
                 "x": 0.0,
                 "y": 0.0,
                 "z": 0.0,
@@ -41,13 +42,35 @@ def generate_launch_description():
                 "yaw": 0.0,
             }
         ],
+        namespace="robot1",
+    )
+
+    robot2_to_right_arm_transform_node = Node(
+        package="example_pubsub",
+        executable="dynamic_static_transform_publisher",
+        name="robot2_to_right_arm_transform_node",
+        parameters=[
+            {
+                "robot_frame": "robot2/world",
+                "arm_frame": "right_arm/base_link",
+                "arm_pose_topic": "/retarget_points_right",
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0,
+                "roll": 0.0,
+                "pitch": 0.0,
+                "yaw": 0.0,
+            }
+        ],
+        namespace="robot2",
     )
 
     return LaunchDescription(
         [
             rosbag_play,
             opti_track_adaptor_node,
-            world_to_opti_track_transform_publisher_node,
+            robot1_to_left_arm_transform_node,
+            robot2_to_right_arm_transform_node,
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(
                     os.path.join(
