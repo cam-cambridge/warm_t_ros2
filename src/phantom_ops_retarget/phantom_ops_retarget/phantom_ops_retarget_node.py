@@ -101,12 +101,14 @@ class PhantomOpsRetarget(Node):
         self.sub = self.create_subscription(
             PoseArray, "landmark_array", self._cb_landmarks, qos
         )
-        # publishes a PointCloud message containing the 3D points
         self.pub_left = self.create_publisher(PoseArray, "retarget_points_left", qos)
         self.pub_right = self.create_publisher(PoseArray, "retarget_points_right", qos)
         self.marker_pub = self.create_publisher(MarkerArray, "retarget_marker", qos)
-        self.target_pub = self.create_publisher(
-            Float64MultiArray, "target_from_ros", qos
+        self.left_arm_tethering_point_pub = self.create_publisher(
+            Float64MultiArray, "left_arm/tethering_points", qos
+        )
+        self.right_arm_tethering_point_pub = self.create_publisher(
+            Float64MultiArray, "right_arm/tethering_points", qos
         )
         self.get_logger().info(
             'phantom_ops_retarget node started; listening on "landmark_array"'
@@ -115,7 +117,7 @@ class PhantomOpsRetarget(Node):
         qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
         qos.reliability = ReliabilityPolicy.RELIABLE
         self.urdf_sub = self.create_subscription(
-            String, "robot_description", self.urdf_callback, qos
+            String, "robot1/robot_description", self.urdf_callback, qos
         )
 
         self.robot_arm_length = None
@@ -128,8 +130,12 @@ class PhantomOpsRetarget(Node):
         )
         self.teleop_gate = False
 
-        self.robot_arm_tether_target_pub = self.create_publisher(
-            MarkerArray, "NS_1/franka/robot_tether_points", qos
+        self.robot1_arm_tether_target_pub = self.create_publisher(
+            MarkerArray, "robot1/NS_1/franka/robot_tether_points", qos
+        )
+
+        self.robot2_arm_tether_target_pub = self.create_publisher(
+            MarkerArray, "robot2/NS_1/franka/robot_tether_points", qos
         )
 
     def teleop_gate_callback(self, request, response):
@@ -171,8 +177,11 @@ class PhantomOpsRetarget(Node):
         self.get_logger().info(f"Calculated arm length: {self.robot_arm_length} meters")
 
     def _publish_pos(self, poses, header, side: str):
+        frame_id = f"{side}_arm/base_link"
         pose_array_msg = PoseArray()
-        pose_array_msg.header = header
+        pose_array_msg.header = Header()
+        pose_array_msg.header.stamp = header.stamp
+        pose_array_msg.header.frame_id = frame_id
         pose_array_msg.poses = poses
 
         if side == "left":
@@ -190,7 +199,9 @@ class PhantomOpsRetarget(Node):
         # visualize linkages as lines
         for linkage in arm_linkages:
             m_line = Marker()
-            m_line.header = header
+            m_line.header = Header()
+            m_line.header.stamp = header.stamp
+            m_line.header.frame_id = frame_id
             m_line.ns = "filtered_landmark_linkages"
             m_line.id = linkage[0] * 100 + linkage[1]  # unique id
             m_line.type = Marker.LINE_STRIP
@@ -305,13 +316,13 @@ class PhantomOpsRetarget(Node):
 
         return tether_points, segment_indices
 
-    def sample_tether_points_along_robot(self, n_points=10):
+    def sample_tether_points_along_robot(self, n_points=10, name_space="robot1"):
         # get current transforms of each robot link using tf
         link_poses = []
         for link_name in self.link_names:
             try:
                 transform = self.tf_buffer.lookup_transform(
-                    "world", link_name, rclpy.time.Time()
+                    "world", f"{name_space}/{link_name}", rclpy.time.Time()
                 )
                 pos = Pose(
                     position=Point(
@@ -343,7 +354,7 @@ class PhantomOpsRetarget(Node):
 
             # transform target point from world frame into segment local frame
             transform = self.tf_buffer.lookup_transform(
-                link_name, "world", rclpy.time.Time()
+                f"{name_space}/{link_name}", "world", rclpy.time.Time()
             )
             point_stamped = tf2_geometry_msgs.do_transform_point(
                 PointStamped(
@@ -365,13 +376,14 @@ class PhantomOpsRetarget(Node):
     def visualise_tether_points(
         self, msg: PoseArray, tether_points, side: str, frame_ids=[]
     ):
+        default_frame_id = f"{side}_arm/base_link"
         ma = MarkerArray()
         for i, point in enumerate(tether_points):
             m = Marker()
             m.header = Header()
             m.header.stamp = msg.header.stamp
             m.header.frame_id = (
-                msg.header.frame_id
+                default_frame_id
                 if len(frame_ids) != len(tether_points)
                 else frame_ids[i]
             )
@@ -396,15 +408,18 @@ class PhantomOpsRetarget(Node):
             m.pose.position.z = point[2]
             ma.markers.append(m)
 
-        if "robot" in side:
-            self.robot_arm_tether_target_pub.publish(ma)
+        if side == "robot1":
+            self.robot1_arm_tether_target_pub.publish(ma)
+        elif side == "robot2":
+            self.robot2_arm_tether_target_pub.publish(ma)
         else:
             self.marker_pub.publish(ma)
 
     def _cb_landmarks(self, msg: PoseArray):
         if self.robot_arm_length is None:
             self.get_logger().warn(
-                "Robot arm length not yet known; cannot retarget landmarks."
+                "Robot arm length not yet known; cannot retarget landmarks.",
+                throttle_duration_sec=1,
             )
             return
 
@@ -423,51 +438,58 @@ class PhantomOpsRetarget(Node):
             # publish tether points as markers
             self.visualise_tether_points(msg, tether_points, side)
 
-        # calculate corresponding target points on the robot arm
-        # do just right arm for now
-        target_points, segment_names = self.sample_tether_points_along_robot(
-            n_tether_points
-        )
-        tether_data["right"]["robot_target_points"] = target_points
-        tether_data["right"]["robot_target_segment_names"] = segment_names
-        # VM controller listens to this visualization topic for robot tether points
-        self.visualise_tether_points(
-            msg, target_points, "robot_right", frame_ids=segment_names
-        )
+            # calculate corresponding target points on the robot arm
+            # has to be joint relative for the VM controller
+            robot_name = "robot1" if side == "left" else "robot2"
+            target_points, segment_names = self.sample_tether_points_along_robot(
+                n_tether_points, name_space=robot_name
+            )
+            tether_data[side]["robot_target_points"] = target_points
+            tether_data[side]["robot_target_segment_names"] = segment_names
 
-        # publish right tether pos to /target_from_ros which is picked up by the VM controller
-        if self.teleop_gate:
-            right_tether_points = tether_data["right"][
-                "sampled_tether_points"
-            ]  # right arm tether points
-            # Transform tether positions from operator frame to world frame using tf
-            try:
-                transform = self.tf_buffer.lookup_transform(
-                    "world",
-                    msg.header.frame_id,
-                    rclpy.time.Time.from_msg(msg.header.stamp),
-                )
-                target_msg = Float64MultiArray()
-                for tether_point in right_tether_points:
-                    point_stamped = tf2_geometry_msgs.do_transform_point(
-                        PointStamped(
-                            header=Header(frame_id=msg.header.frame_id),
-                            point=Point(
-                                x=tether_point[0],
-                                y=tether_point[1],
-                                z=tether_point[2],
-                            ),
-                        ),
-                        transform,
-                    ).point
-                    target_msg.data.extend(
-                        [point_stamped.x, point_stamped.y, point_stamped.z]
+            # VM controller listens to this visualization topic for robot tether points
+            self.visualise_tether_points(
+                msg,
+                target_points,
+                f"{robot_name}",
+                frame_ids=[f"{robot_name}/{segment}" for segment in segment_names],
+            )
+
+            # publish right tether pos to /target_from_ros which is picked up by the VM controller
+            if self.teleop_gate:
+                # Transform tether positions from operator frame to world frame using tf
+                try:
+                    transform = self.tf_buffer.lookup_transform(
+                        f"{robot_name}/world",
+                        msg.header.frame_id,
+                        rclpy.time.Time.from_msg(msg.header.stamp),
                     )
-                self.target_pub.publish(target_msg)
-            except Exception as e:
-                self.get_logger().warn(
-                    f"Failed to transform wrist position: {e}", throttle_duration_sec=1
-                )
+                    target_msg = Float64MultiArray()
+                    for tether_point in tether_points:
+                        point_stamped = tf2_geometry_msgs.do_transform_point(
+                            PointStamped(
+                                header=Header(frame_id=msg.header.frame_id),
+                                point=Point(
+                                    x=tether_point[0],
+                                    y=tether_point[1],
+                                    z=tether_point[2],
+                                ),
+                            ),
+                            transform,
+                        ).point
+                        target_msg.data.extend(
+                            [point_stamped.x, point_stamped.y, point_stamped.z]
+                        )
+
+                    if side == "left":
+                        self.left_arm_tethering_point_pub.publish(target_msg)
+                    else:
+                        self.right_arm_tethering_point_pub.publish(target_msg)
+                except Exception as e:
+                    self.get_logger().warn(
+                        f"Failed to transform tether point: {e}",
+                        throttle_duration_sec=1,
+                    )
 
 
 def main(args=None):
