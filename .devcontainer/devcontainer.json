@@ -84,6 +84,8 @@
                 "ms-python.vscode-python-envs",
                 "ranch-hand-robotics.rde-ros-2",
                 "ranch-hand-robotics.urdf-editor",
+                "ms-python.black-formatter",
+                "ms-python.isort"
             ]
         }
     }

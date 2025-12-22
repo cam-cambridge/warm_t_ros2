@@ -5,7 +5,7 @@ ENV ROS_DISTRO=humble
 # Set up dev packages
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
-   && apt-get -y install --no-install-recommends \
+    && apt-get -y install --no-install-recommends \
     bash-completion \
     gdb \
     gettext-base \
@@ -22,7 +22,7 @@ RUN apt-get update \
     libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-util1 \
     libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0 \
     libglu1-mesa libxi6 libsm6 libxrender1 libfontconfig1 \
-   # Clean up
+    # Clean up
     && apt-get autoremove -y \
     && apt-get clean -y \
     && rm -rf /var/lib/apt/lists/*
@@ -50,14 +50,14 @@ ENV DEBIAN_FRONTEND=dialog
 # Dependencies for glvnd and X11.
 ################
 RUN apt-get update \
- && apt-get install -y -qq --no-install-recommends \
-  libglvnd0 \
-  libgl1 \
-  libglx0 \
-  libegl1 \
-  libxext6 \
-  libx11-6 \
-&& rm -rf /var/lib/apt/lists/*
+    && apt-get install -y -qq --no-install-recommends \
+    libglvnd0 \
+    libgl1 \
+    libglx0 \
+    libegl1 \
+    libxext6 \
+    libx11-6 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Env vars for the nvidia-container-runtime.
 ENV NVIDIA_VISIBLE_DEVICES all
@@ -69,22 +69,22 @@ ENV QT_X11_NO_MITSHM=1
 #
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
-   && apt-get -y install --no-install-recommends \
-   ros-${ROS_DISTRO}-foxglove-bridge \
-   ros-${ROS_DISTRO}-ros-gz \
-   ros-${ROS_DISTRO}-urdfdom-py \
-   ros-${ROS_DISTRO}-rosbag2-storage-mcap \
-   tightvncserver \
-   xfce4 \
-   xfce4-goodies \
-   wget \
-   git-lfs \
-   nano \
-   vim \
-   # Clean up
-   && apt-get autoremove -y \
-   && apt-get clean -y \
-   && rm -rf /var/lib/apt/lists/*
+    && apt-get -y install --no-install-recommends \
+    ros-${ROS_DISTRO}-foxglove-bridge \
+    ros-${ROS_DISTRO}-ros-gz \
+    ros-${ROS_DISTRO}-urdfdom-py \
+    ros-${ROS_DISTRO}-rosbag2-storage-mcap \
+    tightvncserver \
+    xfce4 \
+    xfce4-goodies \
+    wget \
+    git-lfs \
+    nano \
+    vim \
+    # Clean up
+    && apt-get autoremove -y \
+    && apt-get clean -y \
+    && rm -rf /var/lib/apt/lists/*
 ENV DEBIAN_FRONTEND=dialog
 
 # install pip packages
@@ -111,7 +111,7 @@ RUN cd /tmp && \
     ln -s /opt/julia-1.11.0/bin/julia /usr/local/bin/julia
 ENV JULIA_DEPOT_PATH=/usr/local/julia_depot
 RUN mkdir -p $JULIA_DEPOT_PATH && chmod -R 777 $JULIA_DEPOT_PATH
-RUN julia -e 'using Pkg; Pkg.add(["PythonCall","StaticArrays","VMRobotControl","FileIO","MeshIO"])'
+RUN julia -e 'using Pkg; Pkg.add(["PythonCall","StaticArrays","VMRobotControl","FileIO","MeshIO", "Configurations"])'
 
 # Set up auto-source of workspace for ros
 ARG USERNAME=ros
@@ -122,13 +122,13 @@ ARG USER_GID=$USER_UID
 RUN set -eux; \
     existing_user=$(getent passwd "$USER_UID" | cut -d: -f1 || true); \
     if [ -n "$existing_user" ]; then \
-        usermod -l $USERNAME -d /home/$USERNAME -m $existing_user && \
-        groupmod -n $USERNAME $existing_user && \
-        echo "Renamed $existing_user to $USERNAME"; \
+    usermod -l $USERNAME -d /home/$USERNAME -m $existing_user && \
+    groupmod -n $USERNAME $existing_user && \
+    echo "Renamed $existing_user to $USERNAME"; \
     else \
-        groupadd --gid $USER_GID $USERNAME && \
-        useradd -s /bin/bash --uid $USER_UID --gid $USER_GID -m $USERNAME && \
-        echo "Created new user $USERNAME"; \
+    groupadd --gid $USER_GID $USERNAME && \
+    useradd -s /bin/bash --uid $USER_UID --gid $USER_GID -m $USERNAME && \
+    echo "Created new user $USERNAME"; \
     fi
 # Ensure necessary directories and permissions
 RUN mkdir -p /home/$USERNAME /run/user/$USER_UID && \
@@ -141,22 +141,22 @@ RUN echo "$USERNAME ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/$USERNAME \
 
 # Set up autocompletion for user
 RUN  echo "if [ -f /opt/ros/${ROS_DISTRO}/setup.bash ]; then source /opt/ros/${ROS_DISTRO}/setup.bash; fi" >> /home/$USERNAME/.bashrc \
-  && echo "if [ -f /usr/share/colcon_argcomplete/hook/colcon-argcomplete.bash ]; then source /usr/share/colcon_argcomplete/hook/colcon-argcomplete.bash; fi" >> /home/$USERNAME/.bashrc \
-  && echo "if [ -f /usr/share/vcs2l-completion/vcs.bash ]; then source /usr/share/vcs2l-completion/vcs.bash; fi" >> /home/$USERNAME/.bashrc \
-  # Set up auto-source of workspace for user
-  && echo "if [ -f ${WORKSPACE}/install/setup.bash ]; then source ${WORKSPACE}/install/setup.bash; fi" >> /home/$USERNAME/.bashrc
+    && echo "if [ -f /usr/share/colcon_argcomplete/hook/colcon-argcomplete.bash ]; then source /usr/share/colcon_argcomplete/hook/colcon-argcomplete.bash; fi" >> /home/$USERNAME/.bashrc \
+    && echo "if [ -f /usr/share/vcs2l-completion/vcs.bash ]; then source /usr/share/vcs2l-completion/vcs.bash; fi" >> /home/$USERNAME/.bashrc \
+    # Set up auto-source of workspace for user
+    && echo "if [ -f ${WORKSPACE}/install/setup.bash ]; then source ${WORKSPACE}/install/setup.bash; fi" >> /home/$USERNAME/.bashrc
 
 # Set up python symlinks for vscode paths
 RUN PYTHON_VERSION=$(python3 -c "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')") \
- && tgt="/opt/ros/${ROS_DISTRO}/lib/python${PYTHON_VERSION}/site-packages" \
- && [ -d "$tgt" ] && ln -s "$tgt" "/opt/ros/${ROS_DISTRO}/lib/ros_site_packages"
+    && tgt="/opt/ros/${ROS_DISTRO}/lib/python${PYTHON_VERSION}/site-packages" \
+    && [ -d "$tgt" ] && ln -s "$tgt" "/opt/ros/${ROS_DISTRO}/lib/ros_site_packages"
 
 ENV AMENT_CPPCHECK_ALLOW_SLOW_VERSIONS=1
 ENV USER=ros
 
 RUN echo 'alias gs="git status"; \
-alias gd="git diff"; \
-alias gb="git branch"; \
-alias gca="git commit --amend"; \
-alias gco="git checkout"; \
-alias gcp="git cherry-pick";' >> /home/$USER/.bashrc
+    alias gd="git diff"; \
+    alias gb="git branch"; \
+    alias gca="git commit --amend"; \
+    alias gco="git checkout"; \
+    alias gcp="git cherry-pick";' >> /home/$USER/.bashrc
