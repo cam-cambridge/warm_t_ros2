@@ -12,16 +12,23 @@ class JointStateSpoofer(Node):
     def __init__(self):
         super().__init__("joint_state_spoofer")
 
+        self.declare_parameter("source_topic", "joint_states")
+        self.declare_parameter("target_topic", "NS_1/franka/joint_states")
+
         # Subscriber listens to /joint_state (as requested)
         self.sub = self.create_subscription(
             JointState,
-            "joint_states",
+            self.get_parameter("source_topic").get_parameter_value().string_value,
             self.callback,
             10,
         )
 
         # Publisher publishes to /NS_1/franka/joint_states
-        self.pub = self.create_publisher(JointState, "NS_1/franka/joint_states", 10)
+        self.pub = self.create_publisher(
+            JointState,
+            self.get_parameter("target_topic").get_parameter_value().string_value,
+            10,
+        )
 
         self.get_logger().info("JointStateSpoofer started")
 
