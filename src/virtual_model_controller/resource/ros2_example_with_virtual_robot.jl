@@ -42,6 +42,7 @@ end
     tether_spring::SpringConfig = SpringConfig()
     tether_damper::DamperConfig = DamperConfig()
     max_stored_energy::Float64 = 2000.0
+    dt::Float64 = 0.005
 end
 
 @option struct ROSConfig
@@ -58,8 +59,8 @@ end
     ros::ROSConfig = ROSConfig()
 end
 
-cfg = MiniHydra.run(ControllerConfig)
-@info "Final config" cfg
+controller_cfg = MiniHydra.run(ControllerConfig)
+@info "Final config" controller_cfg
 
 # --- ROS 2 Python Modules ---
 const rclpy = pyimport("rclpy")
@@ -143,6 +144,7 @@ function target_callback(pymsg, target_channel::Channel{Vector{Float64}})
         if isready(target_channel)
             take!(target_channel)
         end
+        println("Received target position with ", length(target_array), " elements.")
         put!(target_channel, target_array)
     catch e
         println("Error in callback while creating array:")
@@ -202,9 +204,9 @@ function setup_ros()
     node = nothing
 
     try
-        node = Node(cfg.ros.node_name)
+        node = Node(controller_cfg.ros.node_name)
 
-        torque_topic = cfg.ros.torque_command_topic
+        torque_topic = controller_cfg.ros.torque_command_topic
         torque_publisher = node.create_publisher(
             Float64MultiArray,
             torque_topic,
@@ -212,7 +214,7 @@ function setup_ros()
         )
         println("Publisher created for topic: $torque_topic")
 
-        joint_state_command_topic = cfg.ros.joint_state_command_topic
+        joint_state_command_topic = controller_cfg.ros.joint_state_command_topic
         joint_state_publisher = node.create_publisher(
             JointState,
             joint_state_command_topic,
@@ -224,7 +226,7 @@ function setup_ros()
 
         sub = node.create_subscription(
             JointState,
-            cfg.ros.joint_state_topic,
+            controller_cfg.ros.joint_state_topic,
             py_callback_wrapper,
             10
         )
@@ -232,7 +234,7 @@ function setup_ros()
         tether_points_callback_wrapper = (tether_msg) -> robot_tether_points_callback(tether_msg, tether_points_channel)
         tether_points_sub = node.create_subscription(
             MarkerArray,
-            cfg.ros.robot_tether_points_topic,
+            controller_cfg.ros.robot_tether_points_topic,
             tether_points_callback_wrapper,
             10
         )
@@ -241,7 +243,7 @@ function setup_ros()
 
         sub_target = node.create_subscription(
             Float64MultiArray,
-            cfg.ros.target_position_topic,
+            controller_cfg.ros.target_position_topic,
             target_callback_wrapper,
             10
         )
@@ -297,7 +299,8 @@ println("Tether points received: ", length(tether_points))
 
 i = 1
 for (frame_id, position) in tether_points
-    frame_id = replace(frame_id, "panda" => "fr3")
+    # remove the namespace and change panda to fr3
+    frame_id = replace(split(frame_id, "/")[end], "panda" => "fr3")
     println("Adding tether point $i at frame $frame_id at position $position")
     add_coordinate!(robot, FramePoint(frame_id, position); id="Tether point $i")
     global i += 1
@@ -332,10 +335,10 @@ for robot_type in ["robot", "virtual_mechanism"]
         add_coordinate!(vms, CoordDifference(".$robot_type.Tether point $i", "Target position $i"); id="$robot_type Position error $i")
 
         # attach virtual components to positional error
-        max_force = cfg.vm.tether_spring.max_force
-        stiffness = cfg.vm.tether_spring.stiffness
+        max_force = controller_cfg.vm.tether_spring.max_force
+        stiffness = controller_cfg.vm.tether_spring.stiffness
         add_component!(vms, TanhSpring("$robot_type Position error $i"; max_force=max_force, stiffness=stiffness); id="$robot_type Spring $i")
-        D = cfg.vm.tether_damper.damping_factor
+        D = controller_cfg.vm.tether_damper.damping_factor
         add_component!(vms, LinearDamper(D, "$robot_type Position error $i"); id="$robot_type Linear Damper $i")
     end
     println("Added tether point virtual components to $robot_type")
@@ -376,7 +379,9 @@ global counter = 0
 function f_control(cache, t, args, dt)
     fr3_coords_ids, target_positions, tcp_position , tcp_position_virtual, repulsion_position, repulsion_position_virtual = args
     global counter
+    println("channel ready status: ", isready(target_channel))
     if isready(target_channel)
+        println("Updating target positions at time ", t)
         new_target = take!(target_channel)
         l = length(new_target)
 
@@ -406,7 +411,7 @@ function ros_vm_controller(
         gravity=VMRobotControl.DEFAULT_GRAVITY,
         f_setup=VMRobotControl.DEFAULT_F_SETUP,
         f_control=VMRobotControl.DEFAULT_F_CONTROL,
-        E_max=cfg.vm.max_stored_energy,
+        E_max=controller_cfg.vm.max_stored_energy,
     )
 
     try
@@ -480,7 +485,7 @@ function ros_vm_controller(
         (E = stored_energy(control_cache)) > E_max && error("Initial stored energy exceeds $(E_max)J, was $(E)J")
 
         t = 0.0
-        dt = 0.005 # Control loop time step
+        dt = controller_cfg.vm.dt # Control loop time step
         print("Starting main control loop...\n")
         # --- YOUR MAIN CONTROLLER LOOP (Consumer) ---
         while !istaskdone(ros_task)
