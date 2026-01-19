@@ -105,10 +105,10 @@ class PhantomOpsRetarget(Node):
         self.pub_right = self.create_publisher(PoseArray, "retarget_points_right", qos)
         self.marker_pub = self.create_publisher(MarkerArray, "retarget_marker", qos)
         self.left_arm_tethering_point_pub = self.create_publisher(
-            Float64MultiArray, "left_arm/tethering_points", qos
+            Float64MultiArray, "left_arm/tether_points", qos
         )
         self.right_arm_tethering_point_pub = self.create_publisher(
-            Float64MultiArray, "right_arm/tethering_points", qos
+            Float64MultiArray, "right_arm/tether_points", qos
         )
         self.get_logger().info(
             'phantom_ops_retarget node started; listening on "landmark_array"'
@@ -131,11 +131,11 @@ class PhantomOpsRetarget(Node):
         self.teleop_gate = False
 
         self.robot1_arm_tether_target_pub = self.create_publisher(
-            MarkerArray, "robot1/NS_1/franka/robot_tether_points", qos
+            MarkerArray, "robot1/tether_points", qos
         )
 
         self.robot2_arm_tether_target_pub = self.create_publisher(
-            MarkerArray, "robot2/NS_1/franka/robot_tether_points", qos
+            MarkerArray, "robot2/tether_points", qos
         )
 
     def teleop_gate_callback(self, request, response):
@@ -461,7 +461,7 @@ class PhantomOpsRetarget(Node):
                 try:
                     transform = self.tf_buffer.lookup_transform(
                         f"{robot_name}/world",
-                        msg.header.frame_id,
+                        f"{side}_arm/base_link",
                         rclpy.time.Time.from_msg(msg.header.stamp),
                     )
                     target_msg = Float64MultiArray()
