@@ -27,7 +27,7 @@ function parse_overrides(::Type{T}, args) where T
                 error("Unknown config field in override: $k")
             field_type = fieldtype(field_type, Symbol(subkey))
         end
-        v = parse(field_type, v)
+        v = field_type === String ? String(v) : parse(field_type, v)
         k = replace(k, "." => "_")
         overrides[k] = v
     end
