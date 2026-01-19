@@ -16,11 +16,19 @@ def make_sim_node(context):
     remapping = []
     if sim_control_mode == "pd_joint_pos":
         remapping = [
-            ("/position_command", "/NS_1/julia_torque_controller/joint_states"),
+            ("/robot1/position_command", "/vmc1/controller/target_joint_states"),
+            ("/robot2/position_command", "/vmc2/controller/target_joint_states"),
         ]
     elif sim_control_mode == "pd_joint_vel":
         remapping = [
-            ("/joint_torque_command", "/NS_1/julia_torque_controller/external_torques"),
+            (
+                "/robot1/joint_torque_command",
+                "/vmc1/controller/target_torques",
+            ),
+            (
+                "/robot2/joint_torque_command",
+                "/vmc2/controller/target_torques",
+            ),
         ]
 
     node_list = []
@@ -47,6 +55,10 @@ def make_sim_node(context):
         "robot1": [0.0, -translation, 0.0, rotation, 0.0, 0.0],
         "robot2": [0.0, translation, 0.0, -rotation, 0.0, 0.0],
     }
+    spoofer_topics = {
+        "robot1": ("joint_states", "/vmc1/robot/joint_states"),
+        "robot2": ("joint_states", "/vmc2/robot/joint_states"),
+    }
     for ns in ["robot1", "robot2"]:
         joint_state_spoofer_node = Node(
             package="phantom_ops_retarget",
@@ -55,6 +67,12 @@ def make_sim_node(context):
             output="screen",
             emulate_tty=True,
             namespace=ns,
+            parameters=[
+                {
+                    "source_topic": spoofer_topics[ns][0],
+                    "target_topic": spoofer_topics[ns][1],
+                }
+            ],
         )
 
         state_publisher_node = Node(
