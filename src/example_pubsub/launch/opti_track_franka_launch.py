@@ -79,7 +79,7 @@ def generate_launch_description():
     robot1_state_reverse_spoofer_node = Node(
         package="phantom_ops_retarget",
         executable="joint_state_reverse_spoofer",
-        name="joint_state_reverse_spoofer",
+        name="joint_state_reverse_spoofer1",
         output="screen",
         emulate_tty=True,
         remappings=[
@@ -91,7 +91,7 @@ def generate_launch_description():
     robot2_state_reverse_spoofer_node = Node(
         package="phantom_ops_retarget",
         executable="joint_state_reverse_spoofer",
-        name="joint_state_reverse_spoofer",
+        name="joint_state_reverse_spoofer2",
         output="screen",
         emulate_tty=True,
         remappings=[
@@ -99,6 +99,33 @@ def generate_launch_description():
             ("/joint_states", "/robot2/spoofer/joint_states"),
         ],
     )
+
+    urdf = os.path.join(
+        get_package_share_directory("panda_ros2_gazebo"),
+        "description/models/panda/",
+        "panda.urdf",
+    )
+
+    robot_state_publisher_nodes = []
+    for ns in ["robot1", "robot2"]:
+        robot_state_publisher_node = Node(
+            package="robot_state_publisher",
+            executable="robot_state_publisher",
+            name=f"robot_state_publisher_{ns}",
+            output="screen",
+            emulate_tty=True,
+            parameters=[
+                {
+                    "robot_description": Command(["xacro ", urdf]),
+                    "frame_prefix": f"{ns}/",
+                }
+            ],
+            namespace=ns,
+            remappings=[
+                ("/{ns}/joint_states", f"/{ns}/spoofer/joint_states"),
+            ],
+        )
+        robot_state_publisher_nodes.append(robot_state_publisher_node)
 
     return LaunchDescription(
         [
@@ -109,6 +136,7 @@ def generate_launch_description():
             robot2_to_right_arm_transform_node,
             robot1_state_reverse_spoofer_node,
             robot2_state_reverse_spoofer_node,
+            *robot_state_publisher_nodes,
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(
                     os.path.join(
