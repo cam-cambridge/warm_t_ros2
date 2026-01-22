@@ -55,7 +55,7 @@ def generate_launch_description():
                     os.path.join(
                         get_package_share_directory("example_pubsub"),
                         "launch",
-                        "phantom_ops_core_launch.py",
+                        "phantom_ops_core_franka_launch.py",
                     )
                 )
             ),
