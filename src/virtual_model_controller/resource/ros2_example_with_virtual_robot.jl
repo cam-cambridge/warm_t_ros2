@@ -144,7 +144,7 @@ function target_callback(pymsg, target_channel::Channel{Vector{Float64}})
         if isready(target_channel)
             take!(target_channel)
         end
-        println("Received target position with ", length(target_array), " elements.")
+        # println("Received target position with ", length(target_array), " elements.")
         put!(target_channel, target_array)
     catch e
         println("Error in callback while creating array:")
@@ -251,7 +251,10 @@ function setup_ros()
         println("Starting ROS 2 spin in a background task...")
         ros_task = Threads.@spawn begin
             try
-                rclpy.spin(node)
+                while true
+                    rclpy.spin_once(node, timeout_sec=0)
+                    yield()  # Yield to allow other tasks to run
+                end
             catch e
                 println("Exception caught in ROS spin task:")
                 showerror(stdout, e)
@@ -379,9 +382,9 @@ global counter = 0
 function f_control(cache, t, args, dt)
     fr3_coords_ids, target_positions, tcp_position , tcp_position_virtual, repulsion_position, repulsion_position_virtual = args
     global counter
-    println("channel ready status: ", isready(target_channel))
+    # println("channel ready status: ", isready(target_channel))
     if isready(target_channel)
-        println("Updating target positions at time ", t)
+        # println("Updating target positions at time ", t)
         new_target = take!(target_channel)
         l = length(new_target)
 
