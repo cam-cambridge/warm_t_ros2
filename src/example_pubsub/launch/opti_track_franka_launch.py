@@ -102,6 +102,7 @@ def generate_launch_description():
             remappings=[
                 ("/joint_states", f"spoofer/joint_states"),
             ],
+            namespace=ns,
         )
 
         # Publish transforms for the linked joints of the Franka robot calculated from
@@ -151,8 +152,8 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
-            human_rosbag_play,
-            robot_rosbag_play,
+            # human_rosbag_play,
+            # robot_rosbag_play,
             opti_track_adaptor_node,
             robot1_to_left_arm_transform_node,
             robot2_to_right_arm_transform_node,

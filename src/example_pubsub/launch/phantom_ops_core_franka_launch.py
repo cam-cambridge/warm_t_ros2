@@ -23,14 +23,6 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
-    receiver_node = Node(
-        package="example_pubsub",
-        executable="receiver",
-        name="receiver",
-        output="screen",
-        emulate_tty=True,
-    )
-
     filter_node = Node(
         package="phantom_ops_retarget",
         executable="landmark_filtering_node",
@@ -59,7 +51,7 @@ def generate_launch_description():
 
     julia_nodes = []
 
-    for robot_namespace, namespace in zip(["vmc1", "vmc2"], ["robot1", "robot2"]):
+    for namespace, robot_namespace in zip(["vmc1", "vmc2"], ["robot1", "robot2"]):
         julia_process = ExecuteProcess(
             cmd=[
                 "julia",
@@ -81,7 +73,6 @@ def generate_launch_description():
     return LaunchDescription(
         [
             broadcaster_node,
-            receiver_node,
             *julia_nodes,
             filter_node,
             retarget_node,
