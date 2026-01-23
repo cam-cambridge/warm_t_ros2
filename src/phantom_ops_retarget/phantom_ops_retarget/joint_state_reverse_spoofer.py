@@ -15,7 +15,7 @@ class JointStateSpoofer(Node):
         # Subscriber listens to /joint_state (as requested)
         self.sub = self.create_subscription(
             JointState,
-            "/NS_1/franka/joint_states",
+            "franka/joint_states",
             self.callback,
             10,
         )

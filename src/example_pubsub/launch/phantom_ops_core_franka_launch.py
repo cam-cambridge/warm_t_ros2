@@ -68,7 +68,7 @@ def generate_launch_description():
                 f"ros.node_name=vmc_ros2_node_{namespace}",
                 f"ros.torque_command_topic=/{robot_namespace}/julia_torque_controller/external_torques",
                 f"ros.joint_state_command_topic=/{namespace}/controller/target_joint_states",
-                f"ros.joint_state_topic=/{namespace}/robot/joint_states",
+                f"ros.joint_state_topic=/robot{namespace[-1]}/franka/joint_states",
                 f"ros.robot_tether_points_topic=/{namespace}/robot/tether_points",
                 f"ros.target_position_topic=/{namespace}/arm/tether_points",
             ],
