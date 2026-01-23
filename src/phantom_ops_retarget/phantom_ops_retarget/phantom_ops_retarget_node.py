@@ -151,6 +151,12 @@ class PhantomOpsRetarget(Node):
         self.get_logger().info(f"Received URDF of length {len(msg.data)}")
         self.get_logger().debug(f"received data: {msg.data}")
 
+        if "panda_link1" not in msg.data:
+            self.get_logger().warn(
+                "URDF does not appear to be for a Panda robot; cannot calculate arm length."
+            )
+            return
+
         self.urdf = URDF.from_xml_string(msg.data)
         self.get_logger().debug(f"urdf: {self.urdf}")
         self.get_logger().debug(
