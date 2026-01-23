@@ -494,6 +494,7 @@ function ros_vm_controller(
         while !istaskdone(ros_task)
             control_func!(t, dt)
             t = t + dt
+            yield()  # Yield to allow ros tasks to run
         end
         print("ending main control loop...\n")
     catch e
