@@ -10,22 +10,6 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    # plays test data from the real robot
-    robot_rosbag_path = f"/workspaces/vscode_ros2_workspace/data/robot_states_1"
-    robot_rosbag_play = ExecuteProcess(
-        cmd=["ros2", "bag", "play", robot_rosbag_path],
-        output="screen",
-        emulate_tty=True,
-    )
-
-    # play test data from human motion capture
-    human_rosbag_path = f"/workspaces/vscode_ros2_workspace/data/full_body_hand_test_5"
-    human_rosbag_play = ExecuteProcess(
-        cmd=["ros2", "bag", "play", human_rosbag_path, "--loop"],
-        output="screen",
-        emulate_tty=True,
-    )
-
     # adapt opti track data format into landmark array in mediapipe format
     opti_track_adaptor_node = Node(
         package="example_pubsub",
@@ -152,8 +136,6 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
-            # human_rosbag_play,
-            # robot_rosbag_play,
             opti_track_adaptor_node,
             robot1_to_left_arm_transform_node,
             robot2_to_right_arm_transform_node,
