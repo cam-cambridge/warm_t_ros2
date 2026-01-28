@@ -50,7 +50,7 @@ def generate_launch_description():
     resource_dir = (
         Path(get_package_share_directory("virtual_model_controller")) / "resource"
     )
-    fn = resource_dir / "ros2_real_robot_multithread.jl"
+    fn = resource_dir / "ros2_example_with_virtual_robot.jl"
     config_file = resource_dir / "vmc_config_franka_irl.toml"
 
     julia_nodes = []

@@ -21,15 +21,15 @@ using PythonCall
 using StaticArrays
 using LinearAlgebra
 using VMRobotControl
-using VMRobotControl: _generalized_force!, virtual_mechanism_cache
+using VMRobotControl: robot_ndof, _generalized_force!, virtual_mechanism_cache
 using Base.Threads
 using FileIO, UUIDs
 using MeshIO
 using Configurations
 
+include("ros2_functions.jl")
 include("robot_ros_states.jl")
 include("vmc_functions.jl")
-include("ros2_functions.jl")
 
 include("MiniHydra.jl")
 
@@ -100,7 +100,7 @@ subscribers_data = (targets = Vector{Float64}(),
 
 # Then create thread-safe containers for each subscriber data:
 
-data_from_ros = create_ros_data(subscribers_data)
+data_from_ros = create_ros_data(subscribers_data) 
 # Now you can access the relevant data of ::ROSMessageData type to read and write as follows:
 # data_from_ros.fields.(field_name).data > gives you the data of the field (e.g., targets, tether_points)
 # You can also create custom structs if this doesn't fulfil your needs
@@ -108,9 +108,7 @@ data_from_ros = create_ros_data(subscribers_data)
 # Then create your subscriber callback to write data into a struct:
 
 function robot_tether_points_callback(pymsg, tether_points::ROSMessageData)
-
-    yield()
-
+    
     local_tether_points = Vector{Tuple{String, SVector{3, Float64}}}()
     for marker in pymsg.markers
         x = pyconvert(Float64, marker.pose.position.x)
@@ -124,9 +122,6 @@ function robot_tether_points_callback(pymsg, tether_points::ROSMessageData)
 end
 
 function target_callback(pymsg, targets::ROSMessageData)
-
-    yield()
-
     local_targets = pyconvert(Vector{Float64}, pymsg.data)
     update_ros_data!(targets, local_targets)
 end
@@ -134,14 +129,14 @@ end
 # Then define the extra subscribers by their topics, ROS message types, and the callback function:
 extra_subs = [
     (
-        topic = cfg.ros.robot_tether_points_topic,
-        msg_type = MarkerArray,
+        topic = cfg.ros.robot_tether_points_topic, 
+        msg_type = MarkerArray, 
         callback = (msg) -> robot_tether_points_callback(msg, data_from_ros.fields.tether_points),
         qos_depth = 1
     ),
     (
-        topic = cfg.ros.target_position_topic,
-        msg_type = Float64MultiArray,
+        topic = cfg.ros.robot_tether_points_topic, 
+        msg_type = Float64MultiArray, 
         callback = (msg) -> target_callback(msg, data_from_ros.fields.targets),
         qos_depth = 1
     )
@@ -157,7 +152,7 @@ catch
 end
 cfg_urdf = URDFParserConfig(;suppress_warnings=true) # This is just to hide warnings about unsupported URDF features
 module_path = joinpath(splitpath(splitdir(pathof(VMRobotControl))[1])[1:end-1])
-robot = parseURDF(joinpath(module_path, "URDFs/franka_description/urdfs/fr3.urdf"), cfg_urdf)
+robot = parseURDF(joinpath(module_path, "URDFs/franka_description/urdfs/fr3.urdf"), cfg)
 
 add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
 
@@ -179,8 +174,7 @@ println("Tether points received: ", length(tether_points))
 
 i = 1
 for (frame_id, position) in tether_points
-    # remove the namespace and change panda to fr3
-    frame_id = replace(split(frame_id, "/")[end], "panda" => "fr3")
+    frame_id = replace(frame_id, "panda" => "fr3")
     println("Adding tether point $i at frame $frame_id at position $position")
     add_coordinate!(robot, FramePoint(frame_id, position); id="Tether point $i")
     global i += 1
