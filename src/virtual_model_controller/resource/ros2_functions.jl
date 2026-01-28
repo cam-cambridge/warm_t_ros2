@@ -17,7 +17,7 @@ function wait_for_message_data(ros_data::ROSMessageData{T}, timeout_sec::Float64
             error("Timed out waiting for data after $timeout_sec seconds.")
         end
         println("...still waiting for data of type $T...")
-        sleep(0.1)
+        sleep(0.5)
         yield()
     end
 
