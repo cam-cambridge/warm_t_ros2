@@ -25,6 +25,9 @@ class JointStateSpoofer(Node):
 
         self.get_logger().info("JointStateSpoofer started")
 
+        self.declare_parameter("re_timestamp", False)
+        self.re_timestamp = self.get_parameter("re_timestamp").value
+
     def map_name(self, name: str) -> str:
         joint_number = int(name[-1])
         if "finger" not in name:
@@ -36,6 +39,8 @@ class JointStateSpoofer(Node):
         msg.position = msg.position[:7]
         msg.velocity = msg.velocity[:7]
         msg.effort = msg.effort[:7]
+        if self.re_timestamp:
+            msg.header.stamp = self.get_clock().now().to_msg()
         # publish
         self.pub.publish(msg)
 
