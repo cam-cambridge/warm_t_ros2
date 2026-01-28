@@ -130,6 +130,7 @@ class PhantomOpsRetarget(Node):
         )
         self.teleop_gate = False
 
+        qos = QoSProfile(depth=10)
         self.robot1_arm_tether_target_pub = self.create_publisher(
             MarkerArray, "robot1/tether_points", qos
         )
