@@ -251,9 +251,10 @@ function setup_ros()
         println("Starting ROS 2 spin in a background task...")
         ros_task = Threads.@spawn begin
             try
+                @info "ros thread" Threads.threadid()
                 while true
                     rclpy.spin_once(node, timeout_sec=0)
-                    yield()  # Yield to allow other tasks to run
+                    sleep(0)  # Yield to allow other tasks to run
                 end
             catch e
                 println("Exception caught in ROS spin task:")
@@ -279,6 +280,7 @@ ros_task, joint_state_publisher, torque_publisher, node = setup_ros()
 
 # # --- VMRobotControl Setup ---
 
+@info "Loadings robot URDF"
 try
     FileIO.add_format(format"DAE", (), ".dae", [:DigitalAssetExchangeFormatIO => UUID("43182933-f65b-495a-9e05-4d939cea427d")])
 catch
@@ -286,6 +288,7 @@ end
 cfg = URDFParserConfig(;suppress_warnings=true) # This is just to hide warnings about unsupported URDF features
 module_path = joinpath(splitpath(splitdir(pathof(VMRobotControl))[1])[1:end-1])
 robot = parseURDF(joinpath(module_path, "URDFs/franka_description/urdfs/fr3.urdf"), cfg)
+@info "Loaded robot URDF"
 
 add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
 
@@ -491,10 +494,11 @@ function ros_vm_controller(
         dt = controller_cfg.vm.dt # Control loop time step
         print("Starting main control loop...\n")
         # --- YOUR MAIN CONTROLLER LOOP (Consumer) ---
-        while !istaskdone(ros_task)
+        @info "main thread" Threads.threadid()
+        while true
             control_func!(t, dt)
             t = t + dt
-            yield()  # Yield to allow ros tasks to run
+            sleep(0)  # Yield to allow ros tasks to run
         end
         print("ending main control loop...\n")
     catch e
