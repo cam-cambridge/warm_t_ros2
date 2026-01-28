@@ -25,8 +25,13 @@ function ros_vm_controller(
 try
     control_cache = new_control_cache(vms, qᵛ, gravity)
 
+    pymsg = Float64MultiArray()
+    joint_state_msg = JointState()
+    joint_state_msg.name = pylist(DESIRED_JOINT_ORDER)
+    println("Created ROS message templates.")
+
     let # Set initial joint state in cache
-        NDOF = robot_ndof(control_cache)
+        NDOF = robot_ndof
 
         qʳ, q̇ʳ = read_state(robot_state)
         q̇ʳ = zeros(eltype(control_cache), NDOF)
@@ -45,15 +50,16 @@ try
     # Create control callback
     control_func! = let control_cache=control_cache, args=args
         function control_func!(t, dt)
-            NDOF = robot_ndof(control_cache)
+            NDOF = robot_ndof
             qʳ, q̇ʳ = read_state(robot_state)
             f_control(control_cache, t, args, dt)
             desired_torques = control_step!(control_cache, t, qʳ, q̇ʳ) # Get desired_torques
-            
-            pymsg = Float64MultiArray()
+
+            #println("desired_torques at time ", t, ": ", desired_torques)
             pymsg.data = pylist(desired_torques)
             publishers.torque.publish(pymsg)
-            
+            #println("Published torques at time ", t, ": ", desired_torques)
+
             if cfg.use_position_control
                 desired_states = zeros(Float64, 2*NDOF)
                 vm_coords_ids = args[1]
@@ -61,9 +67,6 @@ try
                     desired_states[i] = configuration(control_cache, vm_coords_ids[i])[1]
                     desired_states[i+NDOF] = velocity(control_cache, vm_coords_ids[i])[1]
                 end
-
-                joint_state_msg = JointState()
-                joint_state_msg.name = pylist(DESIRED_JOINT_ORDER)
                 joint_state_msg.position = pylist(desired_states[1:NDOF])
                 joint_state_msg.velocity = pylist(desired_states[NDOF+1:2*NDOF])
                 publishers.joint_state.publish(joint_state_msg)
@@ -81,6 +84,7 @@ try
     while !istaskdone(ros_task)
         control_func!(t, dt)
         t = t + dt
+        yield()  # Yield to allow other tasks (like ROS spin) to run
     end
     print("ending main control loop...\n")
 catch e
