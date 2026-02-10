@@ -52,6 +52,7 @@ def generate_launch_description():
     )
     fn = resource_dir / "ros2_real_robot_multithread.jl"
     config_file = resource_dir / "vmc_config_franka_irl.toml"
+    urdf_path = resource_dir / "franka_description" / "urdfs" / "fr3_franka_hand_2.urdf"
 
     julia_nodes = []
 
@@ -67,6 +68,7 @@ def generate_launch_description():
                 f"ros.joint_state_topic=/robot{namespace[-1]}/franka/joint_states",
                 f"ros.robot_tether_points_topic=/{namespace}/robot/tether_points",
                 f"ros.target_position_topic=/{namespace}/arm/tether_points",
+                f"urdf_path={urdf_path}",
             ],
             output="screen",
             emulate_tty=True,

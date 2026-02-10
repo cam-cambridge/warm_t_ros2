@@ -58,6 +58,7 @@ end
 end
 
 @option struct ControllerConfig
+    urdf_path::String = "URDFs/franka_description/urdfs/fr3.urdf"
     vm::VMConfig = VMConfig()
     ros::ROSConfig = ROSConfig()
     use_position_control::Bool = false
@@ -155,9 +156,16 @@ try
     FileIO.add_format(format"DAE", (), ".dae", [:DigitalAssetExchangeFormatIO => UUID("43182933-f65b-495a-9e05-4d939cea427d")])
 catch
 end
-cfg_urdf = URDFParserConfig(;suppress_warnings=true) # This is just to hide warnings about unsupported URDF features
+cfg_urdf = URDFParserConfig(;suppress_warnings=true, parse_visuals=false) # This is just to hide warnings about unsupported URDF features
 module_path = joinpath(splitpath(splitdir(pathof(VMRobotControl))[1])[1:end-1])
-robot = parseURDF(joinpath(module_path, "URDFs/franka_description/urdfs/fr3.urdf"), cfg_urdf)
+
+
+if !isfile(cfg.urdf_path)
+    urdf_path = joinpath(module_path, cfg.urdf_path)
+else
+    urdf_path = cfg.urdf_path
+end
+robot = parseURDF(urdf_path, cfg_urdf)
 
 add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
 
@@ -181,6 +189,7 @@ i = 1
 for (frame_id, position) in tether_points
     # remove the namespace and change panda to fr3
     frame_id = replace(split(frame_id, "/")[end], "panda" => "fr3")
+    frame_id = replace(frame_id, "end_effector_frame" => "fr3_hand")
     println("Adding tether point $i at frame $frame_id at position $position")
     add_coordinate!(robot, FramePoint(frame_id, position); id="Tether point $i")
     global i += 1
@@ -224,7 +233,7 @@ for robot_type in ["robot", "virtual_mechanism"]
     println("Added tether point virtual components to $robot_type")
 end
 
-max_force_repulsion = 50.0
+max_force_repulsion = 0.001
 add_coordinate!(vms, CoordDifference(".robot.TCP position", "TCP repulsion point 1"); id="robot repulsion error")
 add_component!(vms, GaussianSpring("robot repulsion error"; max_force=-max_force_repulsion, width=0.01); id="robot repulsion spring")
 
@@ -267,9 +276,11 @@ function f_control(cache, t, args, dt)
 
     new_target = read_ros_message_data(data_from_ros_fcontrol.fields.targets)
     l = length(new_target)
+    # print("Received new target from ROS: ", new_target, "\n")
     for i in 1:Int(l/3)
         idx = (i-1)*3 + 1
         cache[target_positions[i]].coord_data.val[] = SVector(new_target[idx], new_target[idx+1], new_target[idx+2])
+        # print("Updated target position $i to ", cache[target_positions[i]].coord_data.val[], "\n")
     end
 
     tcp_pos = configuration(cache, tcp_position)
