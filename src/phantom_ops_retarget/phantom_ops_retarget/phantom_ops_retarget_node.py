@@ -165,9 +165,7 @@ class PhantomOpsRetarget(Node):
         )
         poses = []
         self.link_names = []
-        for link_name in [f"panda_link{link_number}" for link_number in range(9)] + [
-            "end_effector_frame"
-        ]:
+        for link_name in [f"panda_link{link_number}" for link_number in range(9)]:
             T = fk(self.urdf, {}, "world", link_name)
             self.get_logger().debug(f"Transform to {link_name}:\n{T}")
             pos = T[0:3, 3]
@@ -181,7 +179,9 @@ class PhantomOpsRetarget(Node):
         distances = np.linalg.norm(poses[1:] - poses[:-1], axis=1)
         self.robot_arm_length = np.sum(distances)
         self.urdf_poses = poses
-        self.get_logger().info(f"Calculated arm length: {self.robot_arm_length} meters")
+        self.get_logger().info(
+            f"Calculated robot arm length: {self.robot_arm_length} meters"
+        )
 
     def _publish_pos(self, poses, header, side: str):
         frame_id = f"{side}_arm/base_link"
@@ -243,7 +243,7 @@ class PhantomOpsRetarget(Node):
         arm_xyz = np.array(
             [
                 [pose.position.x, pose.position.y, pose.position.z]
-                for pose in arm_poses[:-2]  # exclude hand poses
+                for pose in arm_poses[:-3]  # exclude hand poses
             ]
         )
 
@@ -380,6 +380,51 @@ class PhantomOpsRetarget(Node):
 
         return target_points, segment_names
 
+    def sample_tether_points_in_hand(self, scaled_arm_poses):
+        index_finger_pose = scaled_arm_poses[-2]
+        pinky_finger_pose = scaled_arm_poses[-3]
+        wrist_pose = scaled_arm_poses[-4]
+
+        # Calculate vectors from wrist to index and pinky
+        wrist_to_index = np.array(
+            [
+                index_finger_pose.position.x - wrist_pose.position.x,
+                index_finger_pose.position.y - wrist_pose.position.y,
+                index_finger_pose.position.z - wrist_pose.position.z,
+            ]
+        )
+        wrist_to_pinky = np.array(
+            [
+                pinky_finger_pose.position.x - wrist_pose.position.x,
+                pinky_finger_pose.position.y - wrist_pose.position.y,
+                pinky_finger_pose.position.z - wrist_pose.position.z,
+            ]
+        )
+
+        # Compute the cross product to find the perpendicular vector
+        perpendicular_vector = np.cross(wrist_to_index, wrist_to_pinky)
+        perpendicular_vector = perpendicular_vector / np.linalg.norm(
+            perpendicular_vector
+        )  # Normalize
+
+        # calculate halfway point between index and pinky relative to wrist
+        halfway_vector = (wrist_to_index + wrist_to_pinky) / 2
+        wrist_postion_xyz = np.array(
+            [
+                wrist_pose.position.x,
+                wrist_pose.position.y,
+                wrist_pose.position.z,
+            ]
+        )
+        halfway_point_xyz = wrist_postion_xyz + halfway_vector
+        tether_point_to_hand_distance = 0.1  # from wrist towards fingers
+        hand_tether_points = [
+            halfway_point_xyz + tether_point_to_hand_distance * perpendicular_vector,
+            halfway_point_xyz - tether_point_to_hand_distance * perpendicular_vector,
+        ]  # offset by an amount in the perpendicular direction
+
+        return hand_tether_points
+
     def visualise_tether_points(
         self, msg: PoseArray, tether_points, side: str, frame_ids=[]
     ):
@@ -440,6 +485,8 @@ class PhantomOpsRetarget(Node):
             tether_points, _ = self.sample_tether_points_along_arm(
                 new_poses[:-2], n_tether_points
             )
+            hand_tether_points = self.sample_tether_points_in_hand(new_poses)
+            tether_points.extend(hand_tether_points)
             tether_data[side]["sampled_tether_points"] = tether_points
 
             # publish tether points as markers
@@ -451,6 +498,17 @@ class PhantomOpsRetarget(Node):
             target_points, segment_names = self.sample_tether_points_along_robot(
                 n_tether_points, name_space=robot_name
             )
+
+            # sample tether points in the end effector
+            eef_tether_point_to_eef_center_distance = 0.1
+            eef_frame_y_vector = np.array([0.0, 1.0, 0.0])
+            eef_tether_points = [
+                eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
+                -eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
+            ]
+            target_points.extend(eef_tether_points)
+            segment_names.extend(["end_effector_frame"] * len(eef_tether_points))
+
             tether_data[side]["robot_target_points"] = target_points
             tether_data[side]["robot_target_segment_names"] = segment_names
 
