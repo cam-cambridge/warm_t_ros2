@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -53,23 +54,28 @@ def generate_launch_description():
         ],
     )
 
-    # fn = 'src/virtual_model_controller/resource/ros2_working_example.jl'
-    fn = "src/virtual_model_controller/resource/ros2_example_with_virtual_robot.jl"
-    config_file = "src/virtual_model_controller/resource/vmc_config_sim.toml"
+    resource_dir = (
+        Path(get_package_share_directory("virtual_model_controller")) / "resource"
+    )
+    fn = resource_dir / "ros2_real_robot_multithread.jl"
+    config_file = resource_dir / "vmc_config_sim.toml"
+    urdf_path = resource_dir / "franka_description" / "urdfs" / "fr3_franka_hand_2.urdf"
 
     julia_nodes = []
-    for namespace in ["vmc1", "vmc2"]:
+    for namespace, robot_namespace in zip(["vmc1", "vmc2"], ["robot1", "robot2"]):
         julia_process = ExecuteProcess(
             cmd=[
                 "julia",
-                fn,
-                config_file,
+                str(fn),
+                str(config_file),
                 f"ros.node_name=vmc_ros2_node_{namespace}",
-                f"ros.torque_command_topic=/{namespace}/controller/target_torques",
+                f"ros.torque_command_topic=/{robot_namespace}/julia_torque_controller/external_torques",
                 f"ros.joint_state_command_topic=/{namespace}/controller/target_joint_states",
-                f"ros.joint_state_topic=/{namespace}/robot/joint_states",
+                f"ros.joint_state_topic=/{robot_namespace}/franka/joint_states",
                 f"ros.robot_tether_points_topic=/{namespace}/robot/tether_points",
                 f"ros.target_position_topic=/{namespace}/arm/tether_points",
+                f"urdf_path={urdf_path}",
+                "use_position_control=true",
             ],
             output="screen",
             emulate_tty=True,
