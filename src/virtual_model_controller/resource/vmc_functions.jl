@@ -89,7 +89,8 @@ try
     print("ending main control loop...\n")
 catch e
     println("Exception caught in main loop:")
-    showerror(stdout, e)
+    showerror(stdout, e, catch_backtrace())
+    flush(stdout)
 finally
     rclpy.shutdown()
 end
