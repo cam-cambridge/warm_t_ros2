@@ -47,6 +47,7 @@ setup(
             "broadcaster = example_pubsub.broadcaster:main",
             "receiver = example_pubsub.receiver:main",
             "opti_track_adaptor = example_pubsub.opti_track_adaptor:main",
+            "mediapipe_pose_landmarker = example_pubsub.mediapipe_pose_landmarker:main",
             "dynamic_static_transform_publisher = example_pubsub.dynamic_static_transform_publisher:main",
         ],
     },
