@@ -417,7 +417,7 @@ class PhantomOpsRetarget(Node):
             ]
         )
         halfway_point_xyz = wrist_postion_xyz + halfway_vector
-        tether_point_to_hand_distance = 0.1  # from wrist towards fingers
+        tether_point_to_hand_distance = 0.5  # from wrist towards fingers
         hand_tether_points = [
             halfway_point_xyz + tether_point_to_hand_distance * perpendicular_vector,
             halfway_point_xyz - tether_point_to_hand_distance * perpendicular_vector,
@@ -500,7 +500,7 @@ class PhantomOpsRetarget(Node):
             )
 
             # sample tether points in the end effector
-            eef_tether_point_to_eef_center_distance = 0.1
+            eef_tether_point_to_eef_center_distance = 0.5
             eef_frame_y_vector = np.array([0.0, 1.0, 0.0])
             eef_tether_points = [
                 eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
