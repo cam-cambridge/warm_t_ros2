@@ -246,7 +246,7 @@ add_component!(vms, GaussianSpring("virtual robot repulsion error"; max_force=-m
 # Now use f_setup and f_control for any additional subscriber data you want to use in the control loop
 function f_setup(cache)
 
-    wait_for_targets = wait_for_message_data(data_from_ros.fields.targets, 30.0) # Wait for target positions to be received
+    wait_for_targets = wait_for_message_data(data_from_ros.fields.targets, 300.0) # Wait for target positions to be received
 
     fr3_coords_ids = Any[]
     for i in 1:7
