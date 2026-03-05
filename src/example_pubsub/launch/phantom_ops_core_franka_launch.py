@@ -7,13 +7,6 @@ from launch.actions import ExecuteProcess, IncludeLaunchDescription
 from launch.launch_description_sources import FrontendLaunchDescriptionSource
 from launch_ros.actions import Node
 
-# include an XML launch file from another package (adjust package/name as needed)
-_xml_launch_path = os.path.join(
-    get_package_share_directory("foxglove_bridge"),
-    "launch",
-    "foxglove_bridge_launch.xml",
-)
-
 
 def generate_launch_description():
     broadcaster_node = Node(
@@ -82,6 +75,15 @@ def generate_launch_description():
             *julia_nodes,
             filter_node,
             retarget_node,
-            IncludeLaunchDescription(FrontendLaunchDescriptionSource(_xml_launch_path)),
+            Node(
+                package='foxglove_bridge',
+                executable='foxglove_bridge',
+                output='screen',
+                arguments=['--ros-args', '--log-level', 'fatal'],
+                parameters=[{
+                    'port': 8765,
+                    'send_buffer_limit': 10000000,
+                }]
+            ),
         ]
     )
