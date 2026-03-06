@@ -145,6 +145,12 @@ class PhantomOpsRetarget(Node):
             .double_value
         )
 
+        self.eef_tether_point_lever_distance = (
+            self.declare_parameter("eef_tether_point_lever_distance", 0.5)
+            .get_parameter_value()
+            .double_value
+        )
+
     def teleop_gate_callback(self, request, response):
         new_state = "opened" if not self.teleop_gate else "closed"
         self.get_logger().info(f"Teleop gate {new_state}.")
@@ -442,7 +448,9 @@ class PhantomOpsRetarget(Node):
             ]
         )
         halfway_point_xyz = wrist_postion_xyz + halfway_vector
-        tether_point_to_hand_distance = 0.5  # from wrist towards fingers
+        tether_point_to_hand_distance = (
+            self.eef_tether_point_lever_distance
+        )  # from wrist towards fingers
         hand_tether_points = [
             halfway_point_xyz + tether_point_to_hand_distance * perpendicular_vector,
             halfway_point_xyz - tether_point_to_hand_distance * perpendicular_vector,
@@ -525,7 +533,9 @@ class PhantomOpsRetarget(Node):
             )
 
             # sample tether points in the end effector
-            eef_tether_point_to_eef_center_distance = 0.5
+            eef_tether_point_to_eef_center_distance = (
+                self.eef_tether_point_lever_distance
+            )
             eef_frame_y_vector = np.array([0.0, 1.0, 0.0])
             eef_tether_points = [
                 eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
