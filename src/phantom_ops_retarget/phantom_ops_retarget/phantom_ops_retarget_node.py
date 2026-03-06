@@ -139,6 +139,12 @@ class PhantomOpsRetarget(Node):
             MarkerArray, "robot2/tether_points", qos
         )
 
+        self.hip_to_shoulder_interpolation_ratio = (
+            self.declare_parameter("hip_to_shoulder_interpolation_ratio", 0.5)
+            .get_parameter_value()
+            .double_value
+        )
+
     def teleop_gate_callback(self, request, response):
         new_state = "opened" if not self.teleop_gate else "closed"
         self.get_logger().info(f"Teleop gate {new_state}.")
@@ -235,6 +241,25 @@ class PhantomOpsRetarget(Node):
 
         hip_index = arm_pose_indices[0]
         hip_landmark = msg.poses[hip_index]
+        shoulder_index = arm_pose_indices[1]
+        shoulder_landmark = msg.poses[shoulder_index]
+        hip_to_shoulder_vector = np.array(
+            [
+                shoulder_landmark.position.x - hip_landmark.position.x,
+                shoulder_landmark.position.y - hip_landmark.position.y,
+                shoulder_landmark.position.z - hip_landmark.position.z,
+            ]
+        )
+        # adjust the hip point towards the sholder
+        msg.poses[hip_index].position.x += (
+            hip_to_shoulder_vector[0] * self.hip_to_shoulder_interpolation_ratio
+        )
+        msg.poses[hip_index].position.y += (
+            hip_to_shoulder_vector[1] * self.hip_to_shoulder_interpolation_ratio
+        )
+        msg.poses[hip_index].position.z += (
+            hip_to_shoulder_vector[2] * self.hip_to_shoulder_interpolation_ratio
+        )
 
         # get arm points relative to hip
         arm_poses = [relative_pos(msg.poses[i], hip_landmark) for i in arm_pose_indices]
