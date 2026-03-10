@@ -51,13 +51,14 @@
         // For Wayland
         "WAYLAND_DISPLAY": "${localEnv:WAYLAND_DISPLAY}",
         "XDG_RUNTIME_DIR": "${localEnv:XDG_RUNTIME_DIR}",
+        "SHELL": "/usr/bin/zsh",
         // "QT_QPA_PLATFORM": "wayland", // uncomment to force Wayland
         // For audio
         "PULSE_SERVER": "${localEnv:PULSE_SERVER}",
         "LIBGL_ALWAYS_SOFTWARE": "1", // Needed for software rendering of opengl
-        "HISTFILE": "/home/ros/.bash_history"
+        "HISTFILE": "/home/ros/.zsh_history"
     },
-    "postCreateCommand": "bash -lc 'if ! grep -q \"# devcontainer bash history\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer bash history\" \"export HISTFILE=/home/ros/.bash_history\" \"export HISTSIZE=20000\" \"export HISTFILESIZE=20000\" \"shopt -s histappend\" \"PROMPT_COMMAND=\\\"history -a; history -n\\\"\" >> /home/ros/.bashrc; fi; if ! grep -q \"# devcontainer user env\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer user env\" \"export PATH=\\\"/home/ros/.local/bin:$PATH\\\"\" >> /home/ros/.bashrc; fi'",
+    "postCreateCommand": "bash -lc 'if ! grep -q \"# devcontainer bash history\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer bash history\" \"export HISTFILE=/home/ros/.bash_history\" \"export HISTSIZE=20000\" \"export HISTFILESIZE=20000\" \"shopt -s histappend\" \"PROMPT_COMMAND=\\\"history -a; history -n\\\"\" >> /home/ros/.bashrc; fi; if ! grep -q \"# devcontainer user env\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer user env\" \"export PATH=\\\"/home/ros/.local/bin:$PATH\\\"\" >> /home/ros/.bashrc; fi; if ! command -v zsh >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y zsh; fi; if ! grep -q \"# devcontainer zsh\" /home/ros/.zshrc 2>/dev/null; then cp .devcontainer/zshrc /home/ros/.zshrc && sudo chown ros:ros /home/ros/.zshrc; fi; if [ ! -f /home/ros/.zsh_history ]; then sudo touch /home/ros/.zsh_history && sudo chown ros:ros /home/ros/.zsh_history; fi; sudo chsh -s $(which zsh) ros || true'",
     "remoteUser": "ros",
     // Set *default* container specific settings.json values on container create.
     "customizations": {

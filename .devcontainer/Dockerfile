@@ -17,6 +17,8 @@ RUN apt-get update \
     python3-vcs2l \
     python3-pip \
     sudo \
+    zsh \
+    npm \
     # For GUI
     libx11-xcb1 libxcb1 libxcb-render0 libxcb-shm0 libxcb-xfixes0 libxcb-shape0 \
     libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-util1 \
@@ -160,3 +162,9 @@ RUN echo 'alias gs="git status"; \
     alias gca="git commit --amend"; \
     alias gco="git checkout"; \
     alias gcp="git cherry-pick";' >> /home/$USER/.bashrc
+
+# Install oh-my-zsh for the non-root user and set zsh as default shell
+RUN git clone https://github.com/ohmyzsh/ohmyzsh.git /home/$USERNAME/.oh-my-zsh \
+    && chown -R $USER_UID:$USER_GID /home/$USERNAME/.oh-my-zsh /home/$USERNAME/.zshrc \
+    && usermod -s /usr/bin/zsh $USERNAME || true \
+    && npm install --global pure-prompt
