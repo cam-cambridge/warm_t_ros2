@@ -1,2 +1,10 @@
 [vm.tether_spring]
-max_force = 70.0
+max_force = 20.0
+stiffness = 2000.0
+
+[vm.tether_damper]
+damping_factor = 5.0
+
+[vm]
+max_stored_energy = 10000.0
+# dt = 0.005
