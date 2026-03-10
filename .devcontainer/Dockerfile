@@ -19,6 +19,7 @@ RUN apt-get update \
     sudo \
     zsh \
     npm \
+    tmux \
     # For GUI
     libx11-xcb1 libxcb1 libxcb-render0 libxcb-shm0 libxcb-xfixes0 libxcb-shape0 \
     libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-util1 \
@@ -168,3 +169,5 @@ RUN git clone https://github.com/ohmyzsh/ohmyzsh.git /home/$USERNAME/.oh-my-zsh 
     && chown -R $USER_UID:$USER_GID /home/$USERNAME/.oh-my-zsh /home/$USERNAME/.zshrc \
     && usermod -s /usr/bin/zsh $USERNAME || true \
     && npm install --global pure-prompt
+
+RUN curl -fsSL https://gh.io/copilot-install | bash

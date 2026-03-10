@@ -35,7 +35,9 @@
         // Persist bash history by bind-mounting the host history file into the container.
         // This keeps history across container reloads. If you prefer a separate file,
         // change the left-hand side to another path on the host.
-        "--volume=${localEnv:HOME}/.bash_history:/home/ros/.bash_history:rw",
+        "--volume=${localEnv:HOME}/.zsh_history:/home/ros/.zsh_history:rw",
+        // Persist Copilot CLI sessions, config, and credentials across container rebuilds.
+        "--volume=${localEnv:HOME}/.copilot:/home/ros/.copilot:rw",
         // uncomment to use Nvidia GPU with Linux, https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
         "--runtime=nvidia"
         // uncomment to use Nvidia GPU with Windows WSL2
