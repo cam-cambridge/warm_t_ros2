@@ -28,3 +28,8 @@ repositories:
     type: git
     url: https://github.com/omaar97/mocap4ros2_optitrack.git
     version: "phantomops/optitrack_mod"
+
+  mujoco_menagerie:
+    type: git
+    url: https://github.com/google-deepmind/mujoco_menagerie.git
+    version: a03e87bf13502b0b48ebbf2808928fd96ebf9cf3
