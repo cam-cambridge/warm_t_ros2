@@ -104,8 +104,8 @@ RUN pip3 install --no-cache-dir \
     nbformat \
     black \
     isort \
-    pre-commit
-
+    pre-commit \
+    mujoco
 
 RUN cd /tmp && \
     wget https://julialang-s3.julialang.org/bin/linux/x64/1.11/julia-1.11.0-linux-x86_64.tar.gz && \
