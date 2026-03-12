@@ -63,11 +63,15 @@ def generate_launch_description():
         namespace="robot2",
     )
 
-    urdf = os.path.join(
-        get_package_share_directory("panda_ros2_gazebo"),
-        "description/models/panda/",
-        "panda.urdf",
+    urdf_path = os.path.join(
+        get_package_share_directory("example_pubsub"),
+        "resource/urdfs",
+        "fr3_franka_hand.urdf",
     )
+    print(f"URDF path: {urdf_path}")
+    with open(urdf_path, "r") as f:
+        urdf = f.read()
+
     rotation = 90.0 / 180.0 * math.pi
     translation = 0.75
     robot_to_world = {
@@ -76,19 +80,6 @@ def generate_launch_description():
     }
     robot_state_publisher_nodes = []
     for ns in ["robot1", "robot2"]:
-        # pretend the real robot is a panda instead of a fr3 by changing the names of the joints
-        robot_state_reverse_spoofer_node = Node(
-            package="phantom_ops_retarget",
-            executable="joint_state_reverse_spoofer",
-            name="joint_state_reverse_spoofer",
-            output="screen",
-            emulate_tty=True,
-            remappings=[
-                ("/joint_states", f"spoofer/joint_states"),
-            ],
-            namespace=ns,
-        )
-
         # Publish transforms for the linked joints of the Franka robot calculated from
         # the spoofer joint states. This node also publishes the robot description.
         # we use a panda model here for convenience.
@@ -100,7 +91,7 @@ def generate_launch_description():
             emulate_tty=True,
             parameters=[
                 {
-                    "robot_description": Command(["xacro ", urdf]),
+                    "robot_description": urdf,
                     "frame_prefix": f"{ns}/",
                 }
             ],
@@ -130,9 +121,29 @@ def generate_launch_description():
             ],
             namespace=ns,
         )
+
+        base_to_world_node = Node(
+            package="tf2_ros",
+            executable="static_transform_publisher",
+            name="base_to_world_broadcaster",
+            output="screen",
+            emulate_tty=True,
+            arguments=[
+                str(0.0),
+                str(0.0),
+                str(0.0),
+                str(0.0),
+                str(0.0),
+                str(0.0),
+                f"{ns}/base",
+                f"{ns}/world",
+            ],
+            namespace=ns,
+        )
+
         robot_state_publisher_nodes.append(robot_state_publisher_node)
-        robot_state_publisher_nodes.append(robot_state_reverse_spoofer_node)
         robot_state_publisher_nodes.append(robot_to_world_node)
+        robot_state_publisher_nodes.append(base_to_world_node)
 
     return LaunchDescription(
         [
