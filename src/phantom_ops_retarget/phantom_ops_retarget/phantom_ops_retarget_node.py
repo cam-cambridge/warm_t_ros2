@@ -570,28 +570,29 @@ class PhantomOpsRetarget(Node):
                 n_tether_points, name_space=robot_name
             )
 
-            # sample tether points in the end effector
-            eef_tether_point_to_eef_center_distance = (
-                self.eef_tether_point_lever_distance
-            )
-            eef_frame_y_vector = np.array([0.0, 1.0, 0.0])
-            eef_tether_points = [
-                eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
-                -eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
-            ]
-            target_points.extend(eef_tether_points)
-            segment_names.extend([self.end_effector_frame] * len(eef_tether_points))
+            if len(target_points) != 0:
+                # sample tether points in the end effector
+                eef_tether_point_to_eef_center_distance = (
+                    self.eef_tether_point_lever_distance
+                )
+                eef_frame_y_vector = np.array([0.0, 1.0, 0.0])
+                eef_tether_points = [
+                    eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
+                    -eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
+                ]
+                target_points.extend(eef_tether_points)
+                segment_names.extend([self.end_effector_frame] * len(eef_tether_points))
 
-            tether_data[side]["robot_target_points"] = target_points
-            tether_data[side]["robot_target_segment_names"] = segment_names
+                tether_data[side]["robot_target_points"] = target_points
+                tether_data[side]["robot_target_segment_names"] = segment_names
 
-            # VM controller listens to this visualization topic for robot tether points
-            self.visualise_tether_points(
-                msg,
-                target_points,
-                f"{robot_name}",
-                frame_ids=[f"{robot_name}/{segment}" for segment in segment_names],
-            )
+                # VM controller listens to this visualization topic for robot tether points
+                self.visualise_tether_points(
+                    msg,
+                    target_points,
+                    f"{robot_name}",
+                    frame_ids=[f"{robot_name}/{segment}" for segment in segment_names],
+                )
 
             # publish right tether pos to /target_from_ros which is picked up by the VM controller
             if self.teleop_gate:
