@@ -188,8 +188,6 @@ println("Tether points received: ", length(tether_points))
 i = 1
 for (frame_id, position) in tether_points
     # remove the namespace and change panda to fr3
-    frame_id = replace(split(frame_id, "/")[end], "panda" => "fr3")
-    frame_id = replace(frame_id, "end_effector_frame" => "fr3_hand")
     println("Adding tether point $i at frame $frame_id at position $position")
     add_coordinate!(robot, FramePoint(frame_id, position); id="Tether point $i")
     global i += 1

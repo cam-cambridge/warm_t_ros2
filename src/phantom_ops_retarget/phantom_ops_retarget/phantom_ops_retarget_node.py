@@ -120,8 +120,6 @@ class PhantomOpsRetarget(Node):
             String, "robot1/robot_description", self.urdf_callback, qos
         )
 
-        self.robot_arm_length = None
-
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
@@ -164,36 +162,60 @@ class PhantomOpsRetarget(Node):
         self.get_logger().info(f"Received URDF of length {len(msg.data)}")
         self.get_logger().debug(f"received data: {msg.data}")
 
-        if "panda_link1" not in msg.data:
-            self.get_logger().warn(
-                "URDF does not appear to be for a Panda robot; cannot calculate arm length."
+        self.urdf = URDF.from_xml_string(msg.data)
+        self.get_logger().debug(f"urdf: {self.urdf}")
+        self.get_logger().info(
+            f"Available links: {[link.name for link in self.urdf.links]}"
+        )
+        if "fr3" in self.urdf.links[-1].name:
+            self.get_logger().info("URDF contains 'fr3', proceeding with retargeting.")
+            key_links = [f"fr3_link{link_number}" for link_number in range(9)]
+            self.end_effector_frame = "fr3_hand_tcp"
+        else:
+            self.get_logger().error(
+                "URDF does not contain expected link names; retargeting does not work."
             )
             return
 
-        self.urdf = URDF.from_xml_string(msg.data)
-        self.get_logger().debug(f"urdf: {self.urdf}")
-        self.get_logger().debug(
-            f"Available links: {[link.name for link in self.urdf.links]}"
-        )
-        poses = []
-        self.link_names = []
-        for link_name in [f"panda_link{link_number}" for link_number in range(9)]:
-            T = fk(self.urdf, {}, "world", link_name)
-            self.get_logger().debug(f"Transform to {link_name}:\n{T}")
-            pos = T[0:3, 3]
-            self.get_logger().info(
-                f"Position of {link_name}: x={pos[0]}, y={pos[1]}, z={pos[2]}"
-            )
-            poses.append(pos)
-            self.link_names.append(link_name)
+        self.link_names = key_links
 
+    @property
+    def robot_arm_length(self):
+        if (
+            not hasattr(self, "urdf")
+            or len(self.urdf.links) == 0
+            or not hasattr(self, "link_names")
+            or len(self.link_names) == 0
+        ):
+            self.get_logger().warn(
+                "URDF not yet received; cannot calculate robot arm length.",
+                throttle_duration_sec=1,
+            )
+            return None
+
+        if hasattr(self, "_robot_arm_length") and self._robot_arm_length is not None:
+            return self._robot_arm_length
+
+        poses = self.get_robot_link_poses()
+        if poses is None or len(poses) == 0:
+            self.get_logger().warn(
+                "Link poses not available; cannot calculate robot arm length.",
+                throttle_duration_sec=1,
+            )
+            return None
+
+        poses = [[pose.position.x, pose.position.y, pose.position.z] for pose in poses]
+        print("pre np array", poses)
         poses = np.array(poses)
+        print("post np array", poses)
+
         distances = np.linalg.norm(poses[1:] - poses[:-1], axis=1)
-        self.robot_arm_length = np.sum(distances)
-        self.urdf_poses = poses
+        self._robot_arm_length = np.sum(distances)
         self.get_logger().info(
-            f"Calculated robot arm length: {self.robot_arm_length} meters"
+            f"Calculated robot arm length: {self._robot_arm_length} meters"
         )
+
+        return self._robot_arm_length
 
     def _publish_pos(self, poses, header, side: str):
         frame_id = f"{side}_arm/base_link"
@@ -354,13 +376,16 @@ class PhantomOpsRetarget(Node):
 
         return tether_points, segment_indices
 
-    def sample_tether_points_along_robot(self, n_points=10, name_space="robot1"):
-        # get current transforms of each robot link using tf
+    def get_robot_link_poses(
+        self, name_space="robot1", source_frame="world", timeout_sec=1
+    ):
         link_poses = []
         for link_name in self.link_names:
             try:
                 transform = self.tf_buffer.lookup_transform(
-                    "world", f"{name_space}/{link_name}", rclpy.time.Time()
+                    source_frame,
+                    f"{name_space}/{link_name}",
+                    rclpy.time.Time(),
                 )
                 pos = Pose(
                     position=Point(
@@ -379,7 +404,20 @@ class PhantomOpsRetarget(Node):
                     f"Failed to lookup transform for {link_name}: {e}",
                     throttle_duration_sec=1,
                 )
-                return [], []
+                return []
+
+        return link_poses
+
+    def sample_tether_points_along_robot(self, n_points=10, name_space="robot1"):
+        # get current transforms of each robot link using tf
+        link_poses = self.get_robot_link_poses(name_space)
+
+        if len(link_poses) == 0:
+            self.get_logger().warn(
+                "Link poses not available; cannot sample tether points along robot.",
+                throttle_duration_sec=1,
+            )
+            return [], []
 
         tether_points, segment_indices = self.sample_tether_points_along_arm(
             link_poses, n_points
@@ -542,7 +580,7 @@ class PhantomOpsRetarget(Node):
                 -eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
             ]
             target_points.extend(eef_tether_points)
-            segment_names.extend(["end_effector_frame"] * len(eef_tether_points))
+            segment_names.extend([self.end_effector_frame] * len(eef_tether_points))
 
             tether_data[side]["robot_target_points"] = target_points
             tether_data[side]["robot_target_segment_names"] = segment_names
