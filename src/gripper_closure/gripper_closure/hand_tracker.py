@@ -101,18 +101,19 @@ class HandTrackerNode(Node):
         # If raw_distance is None, the filter increments 'missing_count'
         self.kf.update(raw_distance)
 
-        msg = Float64()
-        msg.data = float(raw_distance) if raw_distance else 0.08
-        self.distance_pub.publish(msg)
+        # msg = Float64()
+        # msg.data = float(raw_distance) if raw_distance else 0.08
+        # self.distance_pub.publish(msg)
+
         # 4. Publish Filtered Result
         # We publish if we have a fresh reading OR if we are "coasting" (missing_count < max)
         # We do NOT publish if the filter has reset (missing_count > max), preventing sending 0.0
         if self.kf.missing_count < self.kf.max_missing:
             filtered_dist = float(self.kf.get_position()[0])
 
-            # msg = Float64()
-            # msg.data = filtered_dist
-            # self.distance_pub.publish(msg)
+            msg = Float64()
+            msg.data = filtered_dist
+            self.distance_pub.publish(msg)
 
             # Visual Debug for Filtered Data
             cv2.putText(cv_image, f"Raw: {raw_distance if raw_distance else 0:.3f}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)

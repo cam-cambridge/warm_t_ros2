@@ -105,7 +105,10 @@ RUN pip3 install --no-cache-dir \
     black \
     isort \
     pre-commit \
-    mujoco
+    mujoco \
+    pyserial \
+    pymodbus \
+    mediapipe==0.10.14
 
 RUN cd /tmp && \
     wget https://julialang-s3.julialang.org/bin/linux/x64/1.11/julia-1.11.0-linux-x86_64.tar.gz && \

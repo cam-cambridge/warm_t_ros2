@@ -177,7 +177,7 @@ for i in 1:7
     add_deadzone_springs!(robot, 20.0, (limits.lower + 0.1, limits.upper - 0.1), "J$i")
 end
 
-tether_points = wait_for_message_data(data_from_ros.fields.tether_points) # This function blocks until data is received
+tether_points = wait_for_message_data(data_from_ros.fields.tether_points, 300.0) # This function blocks until data is received
 # For convenience, it also returns the latest data received
 
 # NOTE: There is also a wait_for_ros_state function in ros2_function.jl, if needed
@@ -191,6 +191,10 @@ for (frame_id, position) in tether_points
     println("Adding tether point $i at frame $frame_id at position $position")
     add_coordinate!(robot, FramePoint(frame_id, position); id="Tether point $i")
     global i += 1
+    if i > 10
+        println("Too many tether points, only the first 10 will be added to the robot model")
+        break
+    end
 end
 
 add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.0, 0.0, 0.1034)); id="TCP position")
@@ -274,6 +278,7 @@ function f_control(cache, t, args, dt)
 
     new_target = read_ros_message_data(data_from_ros_fcontrol.fields.targets)
     l = length(new_target)
+    l = 30
     # print("Received new target from ROS: ", new_target, "\n")
     for i in 1:Int(l/3)
         idx = (i-1)*3 + 1
