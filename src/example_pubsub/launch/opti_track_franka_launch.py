@@ -96,9 +96,6 @@ def generate_launch_description():
                 }
             ],
             namespace=ns,
-            remappings=[
-                (f"joint_states", f"spoofer/joint_states"),
-            ],
         )
 
         # publish the transform of each robot to the world frame, this is to establish the relative
@@ -135,8 +132,8 @@ def generate_launch_description():
                 str(0.0),
                 str(0.0),
                 str(0.0),
-                f"{ns}/base",
                 f"{ns}/world",
+                f"{ns}/base",
             ],
             namespace=ns,
         )
