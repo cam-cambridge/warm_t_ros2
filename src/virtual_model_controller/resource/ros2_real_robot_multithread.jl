@@ -188,13 +188,10 @@ println("Tether points received: ", length(tether_points))
 i = 1
 for (frame_id, position) in tether_points
     # remove the namespace and change panda to fr3
+    frame_id = split(frame_id, "/")[end]
     println("Adding tether point $i at frame $frame_id at position $position")
     add_coordinate!(robot, FramePoint(frame_id, position); id="Tether point $i")
     global i += 1
-    if i > 10
-        println("Too many tether points, only the first 10 will be added to the robot model")
-        break
-    end
 end
 
 add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.0, 0.0, 0.1034)); id="TCP position")
@@ -226,7 +223,11 @@ for robot_type in ["robot", "virtual_mechanism"]
         add_coordinate!(vms, CoordDifference(".$robot_type.Tether point $i", "Target position $i"); id="$robot_type Position error $i")
 
         # attach virtual components to positional error
+
         max_force = cfg.vm.tether_spring.max_force
+        if i > 10
+            max_force *= 1.8
+        end
         stiffness = cfg.vm.tether_spring.stiffness
         add_component!(vms, TanhSpring("$robot_type Position error $i"; max_force=max_force, stiffness=stiffness); id="$robot_type Spring $i")
         D = cfg.vm.tether_damper.damping_factor
@@ -278,7 +279,7 @@ function f_control(cache, t, args, dt)
 
     new_target = read_ros_message_data(data_from_ros_fcontrol.fields.targets)
     l = length(new_target)
-    l = 30
+
     # print("Received new target from ROS: ", new_target, "\n")
     for i in 1:Int(l/3)
         idx = (i-1)*3 + 1
