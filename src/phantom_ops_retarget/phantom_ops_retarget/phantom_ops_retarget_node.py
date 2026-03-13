@@ -196,7 +196,7 @@ class PhantomOpsRetarget(Node):
         if hasattr(self, "_robot_arm_length") and self._robot_arm_length is not None:
             return self._robot_arm_length
 
-        poses = self.get_robot_link_poses()
+        poses = self.get_robot_link_poses(name_space="robot2")
         if poses is None or len(poses) == 0:
             self.get_logger().warn(
                 "Link poses not available; cannot calculate robot arm length.",
@@ -575,7 +575,7 @@ class PhantomOpsRetarget(Node):
                 eef_tether_point_to_eef_center_distance = (
                     self.eef_tether_point_lever_distance
                 )
-                eef_frame_y_vector = np.array([0.0, 1.0, 0.0])
+                eef_frame_y_vector = np.array([-1.0, 0.0, 0.0])
                 eef_tether_points = [
                     eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
                     -eef_frame_y_vector * eef_tether_point_to_eef_center_distance,

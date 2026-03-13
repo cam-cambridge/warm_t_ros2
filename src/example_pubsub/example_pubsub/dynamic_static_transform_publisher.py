@@ -25,10 +25,12 @@ class DynamicStaticTFPublisher(Node):
         self.declare_parameter("pitch", 0.0)
         self.declare_parameter("yaw", 0.0)
         self.declare_parameter("arm_pose_topic", "retarget_points_right")
+        self.declare_parameter("eef_frame_name", "fr3_hand_tcp")
 
         # Load parameters
         self.robot_frame = self.get_parameter("robot_frame").value
         self.arm_frame = self.get_parameter("arm_frame").value
+        self.eef_frame_name = self.get_parameter("eef_frame_name").value
 
         self.transform = TransformStamped()
         self.transform.header.frame_id = self.robot_frame
@@ -100,7 +102,9 @@ class DynamicStaticTFPublisher(Node):
         try:
             robot_name = self.robot_frame.split("/")[0]
             transform = self.tf_buffer.lookup_transform(
-                self.robot_frame, f"{robot_name}/end_effector_frame", rclpy.time.Time()
+                self.robot_frame,
+                f"{robot_name}/{self.eef_frame_name}",
+                rclpy.time.Time(),
             )
             robot_eef_position = transform.transform.translation
             human_hand_position = self.arm_pose.poses[-1].position
