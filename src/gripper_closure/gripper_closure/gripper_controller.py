@@ -39,9 +39,9 @@ class RobotiqModbusController(Node):
 
     def activate_gripper(self):
         self.get_logger().info("Activating Gripper (Clearing faults & calibrating)...")
-        self.client.write_registers(1000, [0x0000, 0x0000, 0x0000], slave=self.slave_id)
+        self.client.write_registers(1000, [0x0000, 0x0000, 0x0000], device_id=self.slave_id)
         time.sleep(0.5)
-        self.client.write_registers(1000, [0x0100, 0x0000, 0x0000], slave=self.slave_id)
+        self.client.write_registers(1000, [0x0100, 0x0000, 0x0000], device_id=self.slave_id)
         time.sleep(3.0) # Wait for calibration open/close stroke
         self.get_logger().info("Activation complete.")
 
@@ -69,11 +69,11 @@ class RobotiqModbusController(Node):
         registers = [
             0x0900,
             mapped_position,
-            0xFFFF
+            0x7F7F
         ]
 
         try:
-            self.client.write_registers(1000, registers, slave=self.slave_id)
+            self.client.write_registers(1000, registers, device_id=self.slave_id)
         except Exception as e:
             self.get_logger().warn(f"Modbus write failed: {e}")
 

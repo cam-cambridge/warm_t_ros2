@@ -9,16 +9,16 @@ import numpy as np
 import cv2
 
 # IMPORT YOUR FILTER
-from gripper_closure.KalmanFilter import StabilizedKalmanFilter
+from KalmanFilter import StabilizedKalmanFilter
 
 class HandTrackerNode(Node):
     def __init__(self):
         super().__init__('hand_tracker_node')
 
         # Parameters
-        self.declare_parameter('camera_topic_rgb', '/camera/camera/color/image_rect_raw')
-        self.declare_parameter('camera_topic_depth', '/camera/aligned_depth_to_color/image_raw')
-        self.declare_parameter('camera_info_topic', '/camera/color/camera_info')
+        self.declare_parameter('camera_topic_rgb', '/camera/camera/color/image_raw')
+        self.declare_parameter('camera_topic_depth', '/camera/camera/aligned_depth_to_color/image_raw')
+        self.declare_parameter('camera_info_topic', '/camera/camera/color/camera_info')
 
         # Initialize Kalman Filter
         # dim=1 because we are only filtering ONE value (the distance)
@@ -51,6 +51,7 @@ class HandTrackerNode(Node):
     def info_callback(self, msg):
         if self.intrinsics is None:
             self.intrinsics = np.array(msg.k).reshape((3, 3))
+            print("Finished setting up...")
 
     def get_3d_point(self, u, v, depth_image):
         if u >= depth_image.shape[1] or v >= depth_image.shape[0]: return None
@@ -127,3 +128,6 @@ def main(args=None):
     rclpy.spin(node)
     node.destroy_node()
     rclpy.shutdown()
+
+if __name__ == '__main__':
+    main()
