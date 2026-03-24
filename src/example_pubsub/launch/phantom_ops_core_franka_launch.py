@@ -45,8 +45,11 @@ def generate_launch_description():
     )
     fn = resource_dir / "ros2_real_robot_multithread.jl"
     config_file = resource_dir / "vmc_config_franka_irl.toml"
-    urdf_path = resource_dir / "franka_description" / "urdfs" / "fr3_franka_hand_2.urdf"
-
+    urdf_path = os.path.join(
+        get_package_share_directory("example_pubsub"),
+        "resource/urdfs",
+        "fr3_robotiq.urdf",
+    )
     julia_nodes = []
 
     for namespace, robot_namespace in zip(["vmc1", "vmc2"], ["robot1", "robot2"]):
@@ -76,14 +79,16 @@ def generate_launch_description():
             filter_node,
             retarget_node,
             Node(
-                package='foxglove_bridge',
-                executable='foxglove_bridge',
-                output='screen',
-                arguments=['--ros-args', '--log-level', 'fatal'],
-                parameters=[{
-                    'port': 8765,
-                    'send_buffer_limit': 10000000,
-                }]
+                package="foxglove_bridge",
+                executable="foxglove_bridge",
+                output="screen",
+                arguments=["--ros-args", "--log-level", "fatal"],
+                parameters=[
+                    {
+                        "port": 8765,
+                        "send_buffer_limit": 10000000,
+                    }
+                ],
             ),
         ]
     )

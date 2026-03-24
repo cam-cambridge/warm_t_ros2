@@ -66,7 +66,7 @@ def generate_launch_description():
     urdf_path = os.path.join(
         get_package_share_directory("example_pubsub"),
         "resource/urdfs",
-        "fr3_franka_hand.urdf",
+        "fr3_robotiq.urdf",
     )
     print(f"URDF path: {urdf_path}")
     with open(urdf_path, "r") as f:
