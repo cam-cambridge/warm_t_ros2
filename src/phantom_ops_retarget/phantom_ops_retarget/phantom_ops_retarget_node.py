@@ -168,11 +168,11 @@ class PhantomOpsRetarget(Node):
             f"Available links: {[link.name for link in self.urdf.links]}"
         )
         link_names = [link.name for link in self.urdf.links]
-        if "fr3" in link_names:
+        if any("fr3" in link_name for link_name in link_names):
             self.get_logger().info("URDF contains 'fr3', proceeding with retargeting.")
             key_links = [f"fr3_link{link_number}" for link_number in range(9)]
             self.end_effector_frame = "fr3_hand_tcp"
-            if "robotiq" in link_names:
+            if any("robotiq" in link_name for link_name in link_names):
                 self.get_logger().info(
                     "URDF contains 'robotiq', using gripper end effector frame."
                 )
