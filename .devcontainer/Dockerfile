@@ -71,9 +71,14 @@ ENV QT_X11_NO_MITSHM=1
 # ** [Optional] Uncomment this section to install additional packages. **
 #
 ENV DEBIAN_FRONTEND=noninteractive
+RUN curl -fL \
+    http://snapshots.ros.org/humble/2026-01-07/ubuntu/pool/main/r/ros-humble-foxglove-bridge/ros-humble-foxglove-bridge_3.2.2-1jammy.20251228.114733_amd64.deb \
+    -o /tmp/ros-humble-foxglove-bridge.deb \
+    && dpkg -i /tmp/ros-humble-foxglove-bridge.deb || apt-get -fy install \
+    && rm /tmp/ros-humble-foxglove-bridge.deb
 RUN apt-get update \
     && apt-get -y install --no-install-recommends \
-    ros-${ROS_DISTRO}-foxglove-bridge \
+    # ros-${ROS_DISTRO}-foxglove-bridge \
     ros-${ROS_DISTRO}-ros-gz \
     ros-${ROS_DISTRO}-urdfdom-py \
     ros-${ROS_DISTRO}-rosbag2-storage-mcap \
