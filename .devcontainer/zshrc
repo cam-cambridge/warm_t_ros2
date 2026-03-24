@@ -128,3 +128,5 @@ RPROMPT='%F{235}%D{%H:%M:%S}'$RPROMPT
 autoload -U bashcompinit
 bashcompinit
 eval "$(register-python-argcomplete3 ros2)"
+
+source /opt/ros/humble/setup.zsh
