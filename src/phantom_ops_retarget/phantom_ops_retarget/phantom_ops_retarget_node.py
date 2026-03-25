@@ -149,6 +149,12 @@ class PhantomOpsRetarget(Node):
             .double_value
         )
 
+        self.eef_only_mode = (
+            self.declare_parameter("eef_only_mode", False)
+            .get_parameter_value()
+            .bool_value
+        )
+
     def teleop_gate_callback(self, request, response):
         new_state = "opened" if not self.teleop_gate else "closed"
         self.get_logger().info(f"Teleop gate {new_state}.")
@@ -564,6 +570,8 @@ class PhantomOpsRetarget(Node):
             )
             hand_tether_points = self.sample_tether_points_in_hand(new_poses)
             tether_points.extend(hand_tether_points)
+            if self.eef_only_mode:
+                tether_points = tether_points[-3:]
             tether_data[side]["sampled_tether_points"] = tether_points
 
             # publish tether points as markers
@@ -588,6 +596,10 @@ class PhantomOpsRetarget(Node):
                 ]
                 target_points.extend(eef_tether_points)
                 segment_names.extend([self.end_effector_frame] * len(eef_tether_points))
+
+                if self.eef_only_mode:
+                    target_points = target_points[-3:]
+                    segment_names = segment_names[-3:]
 
                 tether_data[side]["robot_target_points"] = target_points
                 tether_data[side]["robot_target_segment_names"] = segment_names
