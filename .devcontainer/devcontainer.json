@@ -28,7 +28,7 @@
         // uncomment to use intel iGPU
         // "--device=/dev/dri"
         // Share user run time settings
-        // "--group-add dialout", // Add to dialout group for serial access, adjust if your host uses a different group
+        "--group-add=dialout", // Add to dialout group for serial access, adjust if your host uses a different group
         "--volume=/dev:/dev", // Adjust if your serial device is different
         "--volume=/run/user/1000:/run/user/1000", // Change 1000 to match your UID
         // Mount user's SSH keys into the container (read-only) so commands in the
