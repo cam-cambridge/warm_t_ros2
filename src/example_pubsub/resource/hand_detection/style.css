@@ -1,0 +1,41 @@
+html,
+body {
+    height: 100%;
+    margin: 0;
+    font-family: Arial, Helvetica, sans-serif;
+    background: #111;
+    color: #eee
+}
+
+.container {
+    position: relative;
+    max-width: 960px;
+    margin: 12px auto
+}
+
+video,
+canvas {
+    width: 100%;
+    height: auto;
+    border-radius: 8px
+}
+
+canvas {
+    position: absolute;
+    left: 0;
+    top: 0
+}
+
+.info {
+    max-width: 960px;
+    margin: 8px auto;
+    padding: 8px;
+    background: #0d0d0d;
+    border-radius: 6px;
+    text-align: center
+}
+
+h1 {
+    margin: 12px auto;
+    text-align: center
+}

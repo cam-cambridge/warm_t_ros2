@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 # from example_msgs.msg import Landmark, LandmarkArray
 from geometry_msgs.msg import Pose, PoseArray
 from rclpy.node import Node
+from std_msgs.msg import Float32
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -26,8 +27,29 @@ class Broadcaster(Node):
             MarkerArray, "landmark_marker_array", 10
         )
 
+        self.finger_distance_publisher = self.create_publisher(
+            Float32, "finger_distance", 10
+        )
+
+        # Create a timer to publish finger_distance periodically (every 100ms)
+        self._last_finger_distance = 0.0
+        self.create_timer(
+            0.1,
+            lambda: self.finger_distance_publisher.publish(
+                Float32(data=float(self._last_finger_distance))
+            ),
+        )
+
         # Simple FastAPI app served in a background thread
         self.app = FastAPI()
+
+        @self.app.post("/finger_distance/")
+        async def finger_distance_endpoint(request: dict):
+            self._last_finger_distance = request.get("landmarks", [])[0].get("z", 0.0)
+            return JSONResponse(
+                status_code=200,
+                content={"distance": self._last_finger_distance},
+            )
 
         @self.app.post("/landmark_array/")
         async def landmark_array_endpoint(request: dict):
@@ -95,6 +117,20 @@ class Broadcaster(Node):
             "/frontend/",
             StaticFiles(directory=str(frontend_dir), html=True, follow_symlink=True),
             name="frontend",
+        )
+
+        hand_detection_dir = (
+            Path(get_package_share_directory("example_pubsub"))
+            / "resource"
+            / "hand_detection"
+        )
+        print(f"Serving hand detection frontend from: {hand_detection_dir}")
+        self.app.mount(
+            "/hand_detection/",
+            StaticFiles(
+                directory=str(hand_detection_dir), html=True, follow_symlink=True
+            ),
+            name="hand_detection",
         )
 
         # Serve the urdf, but modified
