@@ -191,8 +191,7 @@ class PhantomOpsRetarget(Node):
 
         self.link_names = key_links
 
-    @property
-    def robot_arm_length(self):
+    def robot_arm_length(self, robot_name="robot1"):
         if (
             not hasattr(self, "urdf")
             or len(self.urdf.links) == 0
@@ -206,9 +205,12 @@ class PhantomOpsRetarget(Node):
             return None
 
         if hasattr(self, "_robot_arm_length") and self._robot_arm_length is not None:
-            return self._robot_arm_length
+            if robot_name in self._robot_arm_length.keys():
+                return self._robot_arm_length[robot_name]
+        else:
+            self._robot_arm_length = {}
 
-        poses = self.get_robot_link_poses(name_space="robot2")
+        poses = self.get_robot_link_poses(name_space=robot_name)
         if poses is None or len(poses) == 0:
             self.get_logger().warn(
                 "Link poses not available; cannot calculate robot arm length.",
@@ -222,12 +224,12 @@ class PhantomOpsRetarget(Node):
         print("post np array", poses)
 
         distances = np.linalg.norm(poses[1:] - poses[:-1], axis=1)
-        self._robot_arm_length = np.sum(distances)
+        self._robot_arm_length[robot_name] = np.sum(distances)
         self.get_logger().info(
-            f"Calculated robot arm length: {self._robot_arm_length} meters"
+            f"Calculated robot arm ({robot_name}) length: {self._robot_arm_length[robot_name]} meters"
         )
 
-        return self._robot_arm_length
+        return self._robot_arm_length[robot_name]
 
     def _publish_pos(self, poses, header, side: str):
         frame_id = f"{side}_arm/base_link"
@@ -320,8 +322,9 @@ class PhantomOpsRetarget(Node):
         arm_length = arm_cumulative_length[-1]
 
         # calculate scale factor to match robot length
+        robot_name = "robot1" if side == "left" else "robot2"
         arm_length_scale_factor = (
-            (self.robot_arm_length / arm_length) if arm_length > 0 else 1.0
+            (self.robot_arm_length(robot_name) / arm_length) if arm_length > 0 else 1.0
         )
         self.get_logger().debug(
             f"{side.capitalize()} arm length: {arm_length} meters, scale factor: {arm_length_scale_factor}"
@@ -336,10 +339,24 @@ class PhantomOpsRetarget(Node):
         return new_poses
 
     def sample_tether_points_along_arm(self, scaled_arm_poses, n_points=10):
+        arm_xyz = np.array(
+            [
+                [pose.position.x, pose.position.y, pose.position.z]
+                for pose in scaled_arm_poses
+            ]
+        )
+
+        # calculate length of each arm segment
+        arm_segment_lengths = np.linalg.norm(arm_xyz[1:] - arm_xyz[:-1], axis=1)
+
+        # calculate cumulative length of the arm
+        arm_cumulative_length = np.cumsum(arm_segment_lengths)
+        scaled_arm_length = arm_cumulative_length[-1]
+
         # calculate the distance along the arm where the tether points should be sampled
         distances_along_arm = (
-            np.linspace(0, 1, num=n_points + 1)[1:] * self.robot_arm_length
-        )  # assume scaled arm is same length as robot arm
+            np.linspace(0, 1, num=n_points + 1)[1:] * scaled_arm_length
+        )
 
         # extract just the xyz positions
         arm_xyz = np.array(
@@ -551,16 +568,16 @@ class PhantomOpsRetarget(Node):
             self.marker_pub.publish(ma)
 
     def _cb_landmarks(self, msg: PoseArray):
-        if self.robot_arm_length is None:
-            self.get_logger().warn(
-                "Robot arm length not yet known; cannot retarget landmarks.",
-                throttle_duration_sec=1,
-            )
-            return
-
         n_tether_points = 10
         tether_data = {"left": {}, "right": {}}
-        for side in ["left", "right"]:
+        for robot_name, side in zip(["robot1", "robot2"], ["left", "right"]):
+            if self.robot_arm_length(robot_name) is None:
+                self.get_logger().warn(
+                    f"Robot arm length for {robot_name} not yet known; cannot retarget {side} arm.",
+                    throttle_duration_sec=1,
+                )
+                continue
+
             # filter, scale and translate arm poses
             new_poses = self.process_one_arm(msg, side=side)
             tether_data[side]["processed_arm_poses"] = new_poses
@@ -579,7 +596,6 @@ class PhantomOpsRetarget(Node):
 
             # calculate corresponding target points on the robot arm
             # has to be joint relative for the VM controller
-            robot_name = "robot1" if side == "left" else "robot2"
             target_points, segment_names = self.sample_tether_points_along_robot(
                 n_tether_points, name_space=robot_name
             )
