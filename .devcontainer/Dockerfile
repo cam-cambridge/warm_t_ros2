@@ -85,11 +85,21 @@ RUN apt-get update \
     git-lfs \
     nano \
     vim \
+    libeigen3-dev \
+    libpoco-dev \
+    python3-dev \
     # Clean up
     && apt-get autoremove -y \
     && apt-get clean -y \
     && rm -rf /var/lib/apt/lists/*
 ENV DEBIAN_FRONTEND=dialog
+
+# install libfranka
+RUN wget https://github.com/frankarobotics/libfranka/releases/download/0.19.0/libfranka_0.19.0_jammy_amd64.deb && \
+    wget https://github.com/frankarobotics/libfranka/releases/download/0.19.0/libfranka_0.19.0_jammy_amd64.deb.sha256 && \
+    sha256sum -c libfranka_0.19.0_jammy_amd64.deb.sha256 && \
+    dpkg -i libfranka_0.19.0_jammy_amd64.deb && \
+    rm -f libfranka_0.19.0_jammy_amd64.deb libfranka_0.19.0_jammy_amd64.deb.sha256
 
 # install pip packages
 RUN pip3 install --no-cache-dir \
