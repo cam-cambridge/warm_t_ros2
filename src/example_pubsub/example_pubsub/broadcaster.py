@@ -135,24 +135,46 @@ class Broadcaster(Node):
 
         # Serve the urdf, but modified
         panda_description_dir = Path(get_package_share_directory("panda_ros2_gazebo"))
+        example_pubsub_share_dir = Path(get_package_share_directory("example_pubsub"))
 
-        @self.app.get("/panda_description/urdf/panda.urdf")
-        async def urdf_modified():
-            urdf_path = (
-                panda_description_dir
-                / "description"
-                / "models"
-                / "panda"
-                / "panda.urdf"
-            )
+        @self.app.get("/robot_description/urdf/{filename}")
+        async def urdf_modified(filename: str):
+            if filename == "panda.urdf":
+                urdf_path = (
+                    panda_description_dir
+                    / "description"
+                    / "models"
+                    / "panda"
+                    / "panda.urdf"
+                )
+            elif filename == "fr3_robotiq.urdf":
+                urdf_path = (
+                    example_pubsub_share_dir / "resource" / "urdfs" / "fr3_robotiq.urdf"
+                )
+            else:
+                return JSONResponse(
+                    status_code=404, content={"error": "File not found"}
+                )
             with open(urdf_path, "r") as f:
                 urdf_content = f.read()
 
             # Modify the urdf content as needed
-            urdf_content = urdf_content.replace(
-                "file://$(find panda_ros2_gazebo)",
-                f"http://localhost:{http_port}/panda_description_files",
-            )
+            resolve_list = [
+                (
+                    "file://$(find panda_ros2_gazebo)",
+                    f"http://localhost:{http_port}/panda_description/urdf",
+                ),
+                (
+                    "package://robotiq_2f_140_gripper_visualization/meshes",
+                    f"http://localhost:{http_port}/mesh_files/robotiq_2f_140_gripper_visualization/",
+                ),
+                (
+                    "package://franka_description/meshes/robot_arms/fr3",
+                    f"http://localhost:{http_port}/mesh_files/fr3/",
+                ),
+            ]
+            for old, new in resolve_list:
+                urdf_content = urdf_content.replace(old, new)
 
             # Create a temporary modified file
             temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".txt")
@@ -171,6 +193,16 @@ class Broadcaster(Node):
             "/panda_description_files/",
             StaticFiles(directory=str(panda_description_dir), follow_symlink=True),
             name="panda_description",
+        )
+
+        # Serve mesh files
+        self.app.mount(
+            "/mesh_files/",
+            StaticFiles(
+                directory=str(example_pubsub_share_dir / "resource" / "meshes"),
+                follow_symlink=True,
+            ),
+            name="mesh_files",
         )
 
         # Start HTTP server in a background thread
