@@ -1,7 +1,8 @@
 import numpy as np
 
+
 class StabilizedKalmanFilter:
-    def __init__(self, dt=0.034, dim=3, stabilization_factor=0.95, max_missing=10):
+    def __init__(self, dt=0.034, dim=3, stabilization_factor=1.0, max_missing=10):
         """
         Stabilized Kalman Filter for 3D points with missing-data handling.
 
@@ -19,20 +20,25 @@ class StabilizedKalmanFilter:
         # State: [x, y, z, vx, vy, vz]
         I = np.eye(dim)
         Z = np.zeros((dim, dim))
-        self.A = np.block([
-            [I, dt*I],
-            [Z, I]
-        ])
-        self.B = np.zeros((2*dim, 1))      # no control input
-        self.H = np.hstack([I, Z])         # measure positions only
+        self.A = np.block([[I, dt * I], [Z, I]])
+        self.B = np.zeros((2 * dim, 1))  # no control input
+        self.H = np.hstack([I, Z])  # measure positions only
 
-        # Noise
-        self.Q = np.eye(2*dim) * 1e-2
-        self.R = np.eye(dim) * 1e-1
+        self.R = np.eye(dim) * 1.0
+
+        # 2. Split Process Noise (Q) into Position and Velocity
+        self.Q = np.zeros((2 * dim, 2 * dim))
+
+        # Q[0,0] = Position Noise: Allow the position to change smoothly
+        self.Q[0, 0] = 1e-1
+
+        # Q[1,1] = Velocity Noise: Force this to be EXTREMELY low.
+        # This tells the filter "Do not assume the hand is accelerating rapidly."
+        self.Q[1, 1] = 1e-3
 
         # Initial state and covariance
-        self.x = np.zeros((2*dim,1))
-        self.P = np.eye(2*dim)
+        self.x = np.zeros((2 * dim, 1))
+        self.P = np.eye(2 * dim)
 
         # Missing detection tracker
         self.missing_count = 0
@@ -53,7 +59,7 @@ class StabilizedKalmanFilter:
                 self.reset()
             return
 
-        z = np.array(z).reshape(-1,1)
+        z = np.array(z).reshape(-1, 1)
         S = self.H @ self.P @ self.H.T + self.R
         K = self.P @ self.H.T @ np.linalg.inv(S)
         y = z - self.H @ self.x
@@ -65,12 +71,13 @@ class StabilizedKalmanFilter:
 
     def reset(self):
         """Reset filter if lost for too long."""
-        self.x = np.zeros((2*self.dim,1))
-        self.P = np.eye(2*self.dim)
+        self.x = np.zeros((2 * self.dim, 1))
+        self.P = np.eye(2 * self.dim)
         self.missing_count = 0
 
     def get_position(self):
-        return self.x[:self.dim].flatten()
+        return self.x[: self.dim].flatten()
 
     def get_velocity(self):
-        return self.x[self.dim:].flatten()
+        return self.x[self.dim :].flatten()
+        return self.x[self.dim :].flatten()
