@@ -94,13 +94,6 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 ENV DEBIAN_FRONTEND=dialog
 
-# install libfranka
-RUN wget https://github.com/frankarobotics/libfranka/releases/download/0.19.0/libfranka_0.19.0_jammy_amd64.deb && \
-    wget https://github.com/frankarobotics/libfranka/releases/download/0.19.0/libfranka_0.19.0_jammy_amd64.deb.sha256 && \
-    sha256sum -c libfranka_0.19.0_jammy_amd64.deb.sha256 && \
-    dpkg -i libfranka_0.19.0_jammy_amd64.deb && \
-    rm -f libfranka_0.19.0_jammy_amd64.deb libfranka_0.19.0_jammy_amd64.deb.sha256
-
 # install pip packages
 RUN pip3 install --no-cache-dir \
     ipython \
@@ -185,3 +178,13 @@ RUN git clone https://github.com/ohmyzsh/ohmyzsh.git /home/$USERNAME/.oh-my-zsh 
     && npm install --global pure-prompt
 
 RUN curl -fsSL https://gh.io/copilot-install | bash
+
+# Install rosdep for franka
+RUN  mkdir -p /franka_ros2_ws/src && \
+    cd /franka_ros2_ws && \
+    git clone https://github.com/omaar97/franka_ros2.git src && \
+    vcs import src < src/franka.repos --recursive --skip-existing && \
+    apt update && \
+    rosdep install --from-paths src --ignore-src --rosdistro humble -y && \
+    rm -rf /var/lib/apt/lists/* && \
+    rm -rf /franka_ros2_ws
