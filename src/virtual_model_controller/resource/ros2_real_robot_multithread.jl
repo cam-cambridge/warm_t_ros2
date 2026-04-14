@@ -169,12 +169,17 @@ robot = parseURDF(urdf_path, cfg_urdf)
 
 add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
 
+upper_L = Float64[]
+lower_L = Float64[]
+stiffness_limits = [150.0, 150.0, 150.0, 250.0, 30.0, 50.0, 30.0]
+offset = [0.4, 0.2, 0.4, 0.2, 0.4, 0.2, 0.4]
 joint_limits = cfg_urdf.joint_limits
 for i in 1:7
     limits = joint_limits["fr3_joint$i"]
+    push!(upper_L, limits.upper-offset[i])
+    push!(lower_L, limits.lower+offset[i])
     add_coordinate!(robot, JointSubspace("fr3_joint$i"); id="J$i")
     add_component!(robot, TanhDamper(0.5, 0.5, "J$i"); id="Joint damper $i")
-    add_deadzone_springs!(robot, 20.0, (limits.lower + 0.1, limits.upper - 0.1), "J$i")
 end
 
 tether_points = wait_for_message_data(data_from_ros.fields.tether_points, 300.0) # This function blocks until data is received
@@ -251,10 +256,12 @@ function f_setup(cache)
 
     wait_for_targets = wait_for_message_data(data_from_ros.fields.targets, 300.0) # Wait for target positions to be received
 
-    fr3_coords_ids = Any[]
+    virtual_joints_ids = Any[]
     for i in 1:7
-        push!(fr3_coords_ids, get_compiled_coordID(cache, ".virtual_mechanism.J$i"))
+        push!(virtual_joints_ids, get_compiled_coordID(cache, ".virtual_mechanism.J$i"))
     end
+
+    joints_ids = [get_compiled_coordID(cache, ".robot.J$i") for i in 1:7]
 
     # This function populates the shared dictionary with initial values
     target_positions = Any[]
@@ -268,13 +275,13 @@ function f_setup(cache)
     tcp_position_virtual = get_compiled_coordID(cache, ".virtual_mechanism.TCP position")
     repulsion_position = get_compiled_coordID(cache, "TCP repulsion point 1")
     repulsion_position_virtual = get_compiled_coordID(cache, "TCP repulsion point 2")
-    return fr3_coords_ids, target_positions, tcp_position, tcp_position_virtual, repulsion_position, repulsion_position_virtual, data_from_ros
+    return virtual_joints_ids, target_positions, tcp_position, tcp_position_virtual, repulsion_position, repulsion_position_virtual, joints_ids, data_from_ros
     # NOTE: apparently adding data_from_ros to the returned args helps with speed inside f_control
 end
 global counter = 0
 
 function f_control(cache, t, args, dt)
-    fr3_coords_ids, target_positions, tcp_position , tcp_position_virtual, repulsion_position, repulsion_position_virtual, data_from_ros_fcontrol = args
+    virtual_joints_ids, target_positions, tcp_position , tcp_position_virtual, repulsion_position, repulsion_position_virtual, joints_ids, data_from_ros_fcontrol = args
     global counter
 
     new_target = read_ros_message_data(data_from_ros_fcontrol.fields.targets)
@@ -297,6 +304,21 @@ function f_control(cache, t, args, dt)
         counter = 0
     end
     counter += 1
+
+    uᵣ, uᵥ = get_u(cache)
+    current_joint_vals = [configuration(cache, id) for id in joints_ids]
+
+    for i in 1:7
+        val = current_joint_vals[i][1]
+        if val < lower_L[i]
+            force_lower = stiffness_limits[i] * (lower_L[i] - val)
+            uᵣ[i] = force_lower
+        elseif val > upper_L[i]
+            force_upper = stiffness_limits[i] * (upper_L[i] - val)
+            uᵣ[i] = force_upper
+        end
+    end
+
     # print("Current TCP position: ", configuration(cache, tcp_position), "\n")
     # println(_generalized_force!(virtual_mechanism_cache(cache)))
 end

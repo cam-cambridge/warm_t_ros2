@@ -119,15 +119,17 @@ function setup_ros(cfg, additional_subscribers=nothing)
             1
         )
 
-        for (i, sub_spec) in enumerate(additional_subscribers)
-            # sub_spec should be: (topic="name", msg_type=Type, callback=func)
-            node.create_subscription(
-                sub_spec.msg_type,
-                sub_spec.topic,
-                sub_spec.callback,
-                sub_spec.qos_depth
-            )
-            println("➕ Added extra subscriber: $(sub_spec.topic)")
+        if !isnothing(additional_subscribers)
+            for (i, sub_spec) in enumerate(additional_subscribers)
+                # sub_spec should be: (topic="name", msg_type=Type, callback=func)
+                node.create_subscription(
+                    sub_spec.msg_type,
+                    sub_spec.topic,
+                    sub_spec.callback,
+                    sub_spec.qos_depth
+                )
+                println("➕ Added extra subscriber: $(sub_spec.topic)")
+            end
         end
 
         println("Starting ROS 2 spin in a background task...")
