@@ -9,11 +9,6 @@ repositories:
     url: https://github.com/nicholaspalomo/panda_ros2_gazebo.git
     version: master
 
-  fr3_description:
-    type: git
-    url: https://github.com/frankarobotics/franka_description.git
-    version: humble
-
   mocap4r2:
     type: git
     url: https://github.com/MOCAP4ROS2-Project/mocap4r2.git
@@ -33,3 +28,8 @@ repositories:
     type: git
     url: https://github.com/google-deepmind/mujoco_menagerie.git
     version: a03e87bf13502b0b48ebbf2808928fd96ebf9cf3
+
+  franka_ros2:
+    type: git
+    url: https://github.com/omaar97/franka_ros2.git
+    version: humble

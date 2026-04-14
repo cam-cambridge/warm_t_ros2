@@ -39,7 +39,7 @@
         // change the left-hand side to another path on the host.
         "--volume=${localEnv:HOME}/.zsh_history:/home/ros/.zsh_history:rw",
         // Persist Copilot CLI sessions, config, and credentials across container rebuilds.
-        "--volume=${localEnv:HOME}/.copilot:/home/ros/.copilot:rw"
+        "--volume=${localEnv:HOME}/.copilot:/home/ros/.copilot:rw",
         // uncomment to use Nvidia GPU with Linux, https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
         // "--runtime=nvidia"
         // uncomment to use Nvidia GPU with Windows WSL2
@@ -48,6 +48,11 @@
         // "--device=/dev/dri/card0",
         // "--device=/dev/dri/renderD128",
         // "--gpus=all"
+        "--cap-add=SYS_NICE",
+        "--ulimit",
+        "rtprio=99",
+        "--ulimit",
+        "memlock=-1"
     ],
     "containerEnv": {
         "DISPLAY": "${localEnv:DISPLAY}", // Needed for GUI try ":0" for windows
