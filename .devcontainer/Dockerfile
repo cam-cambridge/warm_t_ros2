@@ -78,6 +78,7 @@ RUN apt-get update \
     ros-${ROS_DISTRO}-urdfdom-py \
     ros-${ROS_DISTRO}-rosbag2-storage-mcap \
     ros-${ROS_DISTRO}-control-msgs \
+    ros-${ROS_DISTRO}-realsense2-camera \
     tightvncserver \
     xfce4 \
     xfce4-goodies \
