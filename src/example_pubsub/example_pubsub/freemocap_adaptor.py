@@ -5,7 +5,7 @@ import time
 import rclpy
 from geometry_msgs.msg import Pose, PoseArray
 from rclpy.node import Node
-from std_msgs.msg import Header
+from std_msgs.msg import Float64, Header
 from visualization_msgs.msg import Marker, MarkerArray
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
@@ -130,6 +130,10 @@ class FreeMoCapAdaptor(Node):
             daemon=True,
         )
         self._ws_thread.start()
+
+        self.finger_distance_publisher = self.create_publisher(
+            Float64, "hand/finger_distance", 10
+        )
 
         self.get_logger().info("FreeMoCap Adaptor node started")
 
@@ -328,6 +332,29 @@ class FreeMoCapAdaptor(Node):
             self.get_logger().warn(
                 f"Some MediaPipe landmarks were not mapped to FreeMoCap keypoints. Received data for {len(landmarks_data)}/{len(MEDIAPIPE_ESSENTIAL_POSE_LANDMARKS)} essential landmarks."
             )
+
+        finger_poses = []
+        for finger_keypoint_name in ["right_hand_thumb4", "right_hand_forefinger4"]:
+            finger_keypoint_data = keypoints_raw.get(finger_keypoint_name)
+            if finger_keypoint_data is not None:
+                finger_poses.append(
+                    [
+                        finger_keypoint_data.get("x", 0.0),
+                        finger_keypoint_data.get("y", 0.0),
+                        finger_keypoint_data.get("z", 0.0),
+                    ]
+                )
+        if len(finger_poses) == 2:
+            finger_distance = (
+                (finger_poses[0][0] - finger_poses[1][0]) ** 2
+                + (finger_poses[0][1] - finger_poses[1][1]) ** 2
+                + (finger_poses[0][2] - finger_poses[1][2]) ** 2
+            ) ** 0.5
+            finger_distance = finger_distance / 1000.0
+            self.get_logger().info(
+                f"Calculated finger distance: {finger_distance:.4f} meters"
+            )
+            self.finger_distance_publisher.publish(Float64(data=finger_distance))
 
 
 def main(args=None):
