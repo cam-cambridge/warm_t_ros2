@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 
 import rclpy
 from geometry_msgs.msg import Pose, PoseArray
@@ -21,6 +22,7 @@ KEYPOINT_NAME_TO_MIDEAPIPE_KEYPOINT_INDEX = {
     "left_hand_thumb3": "LEFT_THUMB",
     "left_knee": "LEFT_KNEE",
     "left_shoulder": "LEFT_SHOULDER",
+    "left_hip": "LEFT_HIP",
     "right_ankle": "RIGHT_ANKLE",
     "right_ear": "RIGHT_EAR",
     "right_elbow": "RIGHT_ELBOW",
@@ -118,6 +120,9 @@ class FreeMoCapAdaptor(Node):
             MarkerArray, "freemocap/landmark_visualization", 10
         )
 
+        self._publish_interval = 1.0 / 20.0  # 20 Hz
+        self._last_publish_time = 0.0
+
         self._ws_stop_event = threading.Event()
         self._ws_thread = threading.Thread(
             target=self._websocket_worker,
@@ -160,22 +165,24 @@ class FreeMoCapAdaptor(Node):
                         message_count += 1
                         if isinstance(payload, dict):
                             message_type = payload.get("message_type", "unknown")
-                            self.get_logger().info(
+                            self.get_logger().debug(
                                 f"WebSocket message #{message_count}: type={message_type}, keys={list(payload.keys())}"
                             )
                             if message_type == "frontend_payload":
-                                print(f"Received frontend_payload: {payload}")
+                                self.get_logger().debug(
+                                    f"Received frontend_payload: {payload}"
+                                )
                                 frame_number = int(payload.get("frame_number"))
                                 reply_msg = {
                                     "frameNumber": frame_number,
                                 }
-                                print(
+                                self.get_logger().debug(
                                     f"Replying to frame {frame_number} with: {reply_msg}"
                                 )
                                 ws.send(json.dumps(reply_msg))
                                 self.publish_landmarks(payload["keypoints_raw"])
                         else:
-                            self.get_logger().info(
+                            self.get_logger().debug(
                                 f"WebSocket message #{message_count}: non-JSON payload ({len(message_text)} chars)"
                             )
 
@@ -243,24 +250,51 @@ class FreeMoCapAdaptor(Node):
                             "data": freemocap_keypoint_data,
                         }
                     )
-                    self.get_logger().info(
+                    self.get_logger().debug(
                         f"MediaPipe landmark {mediapipe_landmark_name} mapped to FreeMoCap keypoint {freemocap_keypoint_name} with data: {freemocap_keypoint_data}"
                     )
         if len(landmarks_data) == len(MEDIAPIPE_ESSENTIAL_POSE_LANDMARKS):
             self.get_logger().info(
-                f"Successfully mapped all {len(landmarks_data)} essential MediaPipe landmarks to FreeMoCap keypoints. Publishing data."
+                f"Successfully mapped all {len(landmarks_data)} essential MediaPipe landmarks to FreeMoCap keypoints. Publishing data.",
+                throttle_duration_sec=1.0,
             )
             pose_array = PoseArray()
             pose_array.header.frame_id = "freemocap_frame"
             pose_array.header.stamp = self.get_clock().now().to_msg()
             marker_array = MarkerArray()
 
+            # Extract left hip coordinates
+            left_hip_data = next(
+                (
+                    landmark["data"]
+                    for landmark in landmarks_data
+                    if landmark["mediapipe_landmark"] == "LEFT_HIP"
+                ),
+                None,
+            )
+            right_hip_data = next(
+                landmark["data"]
+                for landmark in landmarks_data
+                if landmark["mediapipe_landmark"] == "RIGHT_HIP"
+            )
+            human_centre = {
+                "x": (left_hip_data.get("x", 0.0) + right_hip_data.get("x", 0.0)) / 2,
+                "y": (left_hip_data.get("y", 0.0) + right_hip_data.get("y", 0.0)) / 2,
+                "z": (left_hip_data.get("z", 0.0) + right_hip_data.get("z", 0.0)) / 2,
+            }
+
             for landmark in landmarks_data:
                 keypoint_data = landmark["data"]
                 pose_msg = Pose()
-                pose_msg.position.x = keypoint_data.get("x", 0.0)
-                pose_msg.position.y = keypoint_data.get("y", 0.0)
-                pose_msg.position.z = keypoint_data.get("z", 0.0)
+                pose_msg.position.x = (
+                    keypoint_data.get("x", 0.0) - human_centre["x"]
+                ) / 1000.0
+                pose_msg.position.y = (
+                    keypoint_data.get("y", 0.0) - human_centre["y"]
+                ) / 1000.0
+                pose_msg.position.z = (
+                    keypoint_data.get("z", 0.0) - human_centre["z"]
+                ) / 1000.0
                 pose_msg.orientation.x = 0.0
                 pose_msg.orientation.y = 0.0
                 pose_msg.orientation.z = 0.0
@@ -272,9 +306,9 @@ class FreeMoCapAdaptor(Node):
                 )
                 marker = Marker()
                 marker.header = Header()
-                marker.header.frame_id = "opti_track_frame"
+                marker.header.frame_id = "freemocap_frame"
                 marker.header.stamp = self.get_clock().now().to_msg()
-                marker.ns = "opti_landmarks"
+                marker.ns = "freemocap_landmarks"
                 marker.id = media_id
                 marker.type = Marker.SPHERE
                 marker.action = Marker.ADD
