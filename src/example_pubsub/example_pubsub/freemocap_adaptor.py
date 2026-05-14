@@ -17,9 +17,26 @@ KEYPOINT_NAME_TO_MIDEAPIPE_KEYPOINT_INDEX = {
     "left_eye": "LEFT_EYE",
     "left_hand_forefinger1": "LEFT_INDEX",
     "left_hand_root": "LEFT_WRIST",
+    "left_hand_forefinger1": "LEFT_INDEX",
+    "left_hand_forefinger2": "LEFT_INDEX",
+    "left_hand_forefinger3": "LEFT_INDEX",
+    "left_hand_forefinger4": "LEFT_INDEX",
+    "left_hand_middle_finger1": "LEFT_MIDDLE",
+    "left_hand_middle_finger2": "LEFT_MIDDLE",
+    "left_hand_middle_finger3": "LEFT_MIDDLE",
+    "left_hand_middle_finger4": "LEFT_MIDDLE",
+    "left_hand_pinky_finger1": "LEFT_PINKY",
+    "left_hand_pinky_finger2": "LEFT_PINKY",
+    "left_hand_pinky_finger3": "LEFT_PINKY",
+    "left_hand_pinky_finger4": "LEFT_PINKY",
+    "left_hand_ring_finger1": "LEFT_RING",
+    "left_hand_ring_finger2": "LEFT_RING",
+    "left_hand_ring_finger3": "LEFT_RING",
+    "left_hand_ring_finger4": "LEFT_RING",
     "left_hand_thumb1": "LEFT_THUMB",
     "left_hand_thumb2": "LEFT_THUMB",
     "left_hand_thumb3": "LEFT_THUMB",
+    "left_hand_thumb4": "LEFT_THUMB",
     "left_knee": "LEFT_KNEE",
     "left_shoulder": "LEFT_SHOULDER",
     "left_hip": "LEFT_HIP",
@@ -97,12 +114,14 @@ MEDIAPIPE_ESSENTIAL_POSE_LANDMARKS = [
     "LEFT_SHOULDER",
     "LEFT_ELBOW",
     "LEFT_WRIST",
+    "LEFT_PINKY",
     "LEFT_INDEX",
     "LEFT_THUMB",
     "RIGHT_HIP",
     "RIGHT_SHOULDER",
     "RIGHT_ELBOW",
     "RIGHT_WRIST",
+    "RIGHT_PINKY",
     "RIGHT_INDEX",
     "RIGHT_THUMB",
 ]
@@ -244,7 +263,8 @@ class FreeMoCapAdaptor(Node):
                 freemocap_keypoint_data = keypoints_raw.get(freemocap_keypoint_name)
                 if freemocap_keypoint_data is None:
                     self.get_logger().warn(
-                        f"FreeMoCap keypoint {freemocap_keypoint_name} not found in keypoints_raw"
+                        f"FreeMoCap keypoint {freemocap_keypoint_name} not found in keypoints_raw",
+                        throttle_duration_sec=2.0,
                     )
                 else:
                     landmarks_data.append(
@@ -262,10 +282,6 @@ class FreeMoCapAdaptor(Node):
                 f"Successfully mapped all {len(landmarks_data)} essential MediaPipe landmarks to FreeMoCap keypoints. Publishing data.",
                 throttle_duration_sec=1.0,
             )
-            pose_array = PoseArray()
-            pose_array.header.frame_id = "freemocap_frame"
-            pose_array.header.stamp = self.get_clock().now().to_msg()
-            marker_array = MarkerArray()
 
             # Extract left hip coordinates
             left_hip_data = next(
@@ -287,6 +303,14 @@ class FreeMoCapAdaptor(Node):
                 "z": (left_hip_data.get("z", 0.0) + right_hip_data.get("z", 0.0)) / 2,
             }
 
+            pose_array = PoseArray()
+            pose_array.header.frame_id = "freemocap_frame"
+            pose_array.header.stamp = self.get_clock().now().to_msg()
+            marker_array = MarkerArray()
+            pose_array.poses.clear()
+            for _ in MEDIAPIPE_POSE_LANDMARKS:
+                pose_array.poses.append(Pose())
+
             for landmark in landmarks_data:
                 keypoint_data = landmark["data"]
                 pose_msg = Pose()
@@ -303,11 +327,12 @@ class FreeMoCapAdaptor(Node):
                 pose_msg.orientation.y = 0.0
                 pose_msg.orientation.z = 0.0
                 pose_msg.orientation.w = 1.0
-                pose_array.poses.append(pose_msg)
 
                 media_id = MEDIAPIPE_POSE_LANDMARKS.index(
                     landmark["mediapipe_landmark"]
                 )
+                pose_array.poses[media_id] = pose_msg
+
                 marker = Marker()
                 marker.header = Header()
                 marker.header.frame_id = "freemocap_frame"
@@ -326,8 +351,8 @@ class FreeMoCapAdaptor(Node):
                 marker.color.b = 0.0
                 marker_array.markers.append(marker)
 
-                self.landmark_publisher.publish(pose_array)
-                self.landmark_visualization_publisher.publish(marker_array)
+            self.landmark_publisher.publish(pose_array)
+            self.landmark_visualization_publisher.publish(marker_array)
         else:
             self.get_logger().warn(
                 f"Some MediaPipe landmarks were not mapped to FreeMoCap keypoints. Received data for {len(landmarks_data)}/{len(MEDIAPIPE_ESSENTIAL_POSE_LANDMARKS)} essential landmarks."
@@ -352,9 +377,10 @@ class FreeMoCapAdaptor(Node):
             ) ** 0.5
             finger_distance = finger_distance / 1000.0
             self.get_logger().info(
-                f"Calculated finger distance: {finger_distance:.4f} meters"
+                f"Calculated finger distance: {finger_distance:.4f} meters",
+                throttle_duration_sec=1.0,
             )
-            self.finger_distance_publisher.publish(Float64(data=finger_distance))
+            self.finger_distance_publisher.publish(Float64(data=finger_distance * 4))
 
 
 def main(args=None):
