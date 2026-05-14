@@ -91,21 +91,22 @@ class RobotiqModbusController(Node):
             return
 
         # 2. Safety Clamping (0.001 to 0.14m)
-        if target_width > 0.08:
-            target_width = self.width_limit
+        if target_width > 0.1:
+            target_width = 0.06
+            # target_width = self.width_limit
         else:
-            target_width = max(0.001, min(target_width, self.width_limit))
+            target_width = 0.001
 
         # 3. Deadband Filtering (Prevent jitter & serial bus spam)
-        if abs(target_width - self.last_width) < 0.005:
-            return
+        # if abs(target_width - self.last_width) < 0.005:
+        # return
 
         # 4. Map Distance to Robotiq Registers
         mapped_position = int((1.0 - (target_width / self.width_limit)) * 255.0)
         mapped_position = max(0, min(mapped_position, 255))
 
         # 5. Formulate and Send Modbus Registers
-        registers = [0x0900, mapped_position, 0x407F]
+        registers = [0x0900, mapped_position, 0xFF7F]
 
         try:
             self.client.write_registers(1000, registers, device_id=self.slave_id)
