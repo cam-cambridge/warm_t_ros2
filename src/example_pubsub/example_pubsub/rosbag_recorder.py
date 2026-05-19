@@ -1,4 +1,27 @@
-"""ROS2 node that toggles rosbag recording via a service call."""
+"""ROS2 node that toggles rosbag recording via a service call.
+
+This node wraps `ros2 bag record` in a subprocess, allowing recording to be
+started and stopped on demand through a ROS service interface. Recordings are
+saved in MCAP format. A regex-based exclude filter removes large raw image
+topics while keeping their compressed variants to reduce file size.
+
+Services:
+    ~/toggle_recording (std_srvs/Trigger): Start or stop a recording session.
+    ~/delete_last_recording (std_srvs/Trigger): Delete the most recent bag.
+
+Published Topics:
+    ~/recording_status (std_msgs/String): Periodic status — "idle" or
+        "recording:<path>".
+
+Parameters:
+    output_dir (str): Directory where bag folders are created. Default: "."
+    topics (list[str]): Specific topics to record (used when record_all=False).
+    record_all (bool): If True, record all topics. Default: True.
+    exclude_regex (str): Regex pattern for topics to exclude when record_all
+        is True. Default excludes raw image topics but keeps /compressed and
+        /compressedDepth variants.
+    status_rate (float): Rate (Hz) at which recording_status is published.
+"""
 
 import os
 import shutil
@@ -18,18 +41,24 @@ class RosbagRecorder(Node):
     def __init__(self):
         super().__init__("rosbag_recorder")
 
+        # -- Parameters --
         self.declare_parameter("output_dir", ".")
         self.declare_parameter("topics", [""])
         self.declare_parameter("record_all", True)
+        # Exclude large raw image topics but keep compressed variants.
+        # The negative lookahead (?!/compressed$) ensures topics ending in
+        # /compressed or /compressedDepth are NOT excluded.
         self.declare_parameter(
             "exclude_regex",
-            ".*(image_raw|depth/image_rect_raw|aligned_depth_to_color)(?!/compressed).*",
+            ".*(image_raw|depth\\/image_rect_raw|aligned_depth_to_color\\/image_raw)(?!\\/compressed$).*",
         )
         self.declare_parameter("status_rate", 1.0)
 
-        self._recording_process = None
-        self._bag_path = ""
+        # -- Internal state --
+        self._recording_process = None  # subprocess.Popen handle when recording
+        self._bag_path = ""  # path to the current/last recording folder
 
+        # -- Services --
         self._srv = self.create_service(
             Trigger, "~/toggle_recording", self._toggle_recording_cb
         )
@@ -37,6 +66,7 @@ class RosbagRecorder(Node):
             Trigger, "~/delete_last_recording", self._delete_last_recording_cb
         )
 
+        # -- Status publisher (publishes "idle" or "recording:<path>") --
         self._status_pub = self.create_publisher(String, "~/recording_status", 10)
 
         status_rate = (
@@ -69,10 +99,20 @@ class RosbagRecorder(Node):
         )
         topics = self.get_parameter("topics").get_parameter_value().string_array_value
 
+        # Generate a timestamped folder name for this recording
         timestamp = datetime.now().strftime("%Y_%m_%d-%H_%M_%S")
         self._bag_path = os.path.join(output_dir, f"recording_{timestamp}")
 
-        cmd = ["ros2", "bag", "record", "-o", self._bag_path]
+        # Build the ros2 bag record command with MCAP storage format
+        cmd = [
+            "ros2",
+            "bag",
+            "record",
+            "-o",
+            self._bag_path,
+            "-s",
+            "mcap",
+        ]
         if record_all:
             cmd.append("--all")
             if exclude_regex:
@@ -81,6 +121,8 @@ class RosbagRecorder(Node):
             cmd.extend(list(topics))
         self.get_logger().info(f"Starting recording: {' '.join(cmd)}")
 
+        # Launch as a subprocess in its own process group so we can cleanly
+        # send SIGINT to stop recording later.
         try:
             self._recording_process = subprocess.Popen(
                 cmd,
@@ -105,9 +147,12 @@ class RosbagRecorder(Node):
 
         self.get_logger().info("Stopping recording...")
         try:
+            # Send SIGINT to the process group to gracefully stop ros2 bag,
+            # allowing it to finalize the MCAP file and write metadata.
             os.killpg(os.getpgid(self._recording_process.pid), signal.SIGINT)
             self._recording_process.wait(timeout=10)
         except subprocess.TimeoutExpired:
+            # Force kill if it doesn't shut down within 10 seconds
             os.killpg(os.getpgid(self._recording_process.pid), signal.SIGKILL)
             self._recording_process.wait()
         except Exception as e:
