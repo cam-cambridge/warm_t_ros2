@@ -1,3 +1,5 @@
+from glob import glob
+
 from setuptools import setup
 
 package_name = "phantom_ops_retarget"
@@ -9,6 +11,7 @@ setup(
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
         ("share/" + package_name, ["package.xml"]),
+        ("share/" + package_name + "/launch", glob("launch/*.launch.py")),
     ],
     install_requires=["setuptools"],
     zip_safe=True,
@@ -23,6 +26,7 @@ setup(
             "landmark_filtering_node = phantom_ops_retarget.landmark_filtering_node:main",
             "joint_state_spoofer = phantom_ops_retarget.joint_state_spoofer:main",
             "joint_state_reverse_spoofer = phantom_ops_retarget.joint_state_reverse_spoofer:main",
+            "lerobot_rollout_node = phantom_ops_retarget.lerobot_rollout_node:main",
         ],
     },
 )
