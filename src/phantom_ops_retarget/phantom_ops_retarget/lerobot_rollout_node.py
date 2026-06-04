@@ -16,6 +16,12 @@ class LerobotRolloutNode(Node):
     def __init__(self):
         super().__init__("lerobot_rollout_node")
 
+        self.declare_parameter("robot_name", "robot2")
+        self.robot_name = (
+            self.get_parameter("robot_name").get_parameter_value().string_value
+        )
+        self.base_frame = f"{self.robot_name}/base"
+
         # Actions are deltas applied to the last observation pose. The result
         # is published as an absolute target pose; the gripper goes separately.
         self.pose_pub = self.create_publisher(PoseStamped, "/lerobot/target_pose", 10)
@@ -67,7 +73,9 @@ class LerobotRolloutNode(Node):
         # Poll the ZMQ socket for requests without blocking the executor.
         self.zmq_timer = self.create_timer(0.01, self.poll_zmq)
 
-        self.get_logger().info("LerobotRolloutNode started")
+        self.get_logger().info(
+            f"LerobotRolloutNode started for robot_name={self.robot_name}"
+        )
 
     def image_callback_d405(self, msg: CompressedImage):
         self.latest_image_d405 = copy.deepcopy(msg)
@@ -180,7 +188,7 @@ class LerobotRolloutNode(Node):
 
         pose_msg = PoseStamped()
         pose_msg.header.stamp = self.get_clock().now().to_msg()
-        pose_msg.header.frame_id = ref["frame_id"]
+        pose_msg.header.frame_id = self.base_frame
         pose_msg.pose.position.x = abs_x
         pose_msg.pose.position.y = abs_y
         pose_msg.pose.position.z = abs_z
@@ -299,7 +307,7 @@ class LerobotRolloutNode(Node):
         # direction, defined by start/end points.
         marker = Marker()
         marker.header.stamp = self.get_clock().now().to_msg()
-        marker.header.frame_id = ref["frame_id"]
+        marker.header.frame_id = self.base_frame
         marker.ns = "lerobot_action_delta"
         marker.id = 0
         marker.type = Marker.ARROW
