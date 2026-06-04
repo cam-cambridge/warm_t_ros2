@@ -1,4 +1,5 @@
 import json
+import socket
 import tempfile
 import threading
 from pathlib import Path
@@ -171,6 +172,14 @@ class Broadcaster(Node):
                 (
                     "package://franka_description/meshes/robot_arms/fr3",
                     f"http://localhost:{http_port}/mesh_files/fr3/",
+                ),
+                (
+                    "/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/",
+                    f"http://{socket.gethostname()}:{http_port}/mesh_files/fr3/",
+                ),
+                (
+                    "/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/",
+                    f"http://{socket.gethostname()}:{http_port}/mesh_files/robotiq_2f_140_gripper_visualization/",
                 ),
             ]
             for old, new in resolve_list:
