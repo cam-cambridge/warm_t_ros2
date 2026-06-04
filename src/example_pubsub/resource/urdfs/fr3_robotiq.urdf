@@ -21,12 +21,12 @@
     <link name="fr3_link0">
         <visual name="fr3_link0_visual">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/visual/link0.dae"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/visual/link0.dae"/>
             </geometry>
         </visual>
         <collision name="fr3_link0_collision">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/collision/link0.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/collision/link0.stl"/>
             </geometry>
         </collision>
         <inertial>
@@ -39,12 +39,12 @@
     <link name="fr3_link1">
         <visual name="fr3_link1_visual">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/visual/link1.dae"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/visual/link1.dae"/>
             </geometry>
         </visual>
         <collision name="fr3_link1_collision">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/collision/link1.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/collision/link1.stl"/>
             </geometry>
         </collision>
         <inertial>
@@ -66,12 +66,12 @@
     <link name="fr3_link2">
         <visual name="fr3_link2_visual">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/visual/link2.dae"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/visual/link2.dae"/>
             </geometry>
         </visual>
         <collision name="fr3_link2_collision">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/collision/link2.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/collision/link2.stl"/>
             </geometry>
         </collision>
         <inertial>
@@ -93,12 +93,12 @@
     <link name="fr3_link3">
         <visual name="fr3_link3_visual">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/visual/link3.dae"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/visual/link3.dae"/>
             </geometry>
         </visual>
         <collision name="fr3_link3_collision">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/collision/link3.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/collision/link3.stl"/>
             </geometry>
         </collision>
         <inertial>
@@ -120,12 +120,12 @@
     <link name="fr3_link4">
         <visual name="fr3_link4_visual">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/visual/link4.dae"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/visual/link4.dae"/>
             </geometry>
         </visual>
         <collision name="fr3_link4_collision">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/collision/link4.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/collision/link4.stl"/>
             </geometry>
         </collision>
         <inertial>
@@ -147,12 +147,12 @@
     <link name="fr3_link5">
         <visual name="fr3_link5_visual">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/visual/link5.dae"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/visual/link5.dae"/>
             </geometry>
         </visual>
         <collision name="fr3_link5_collision">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/collision/link5.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/collision/link5.stl"/>
             </geometry>
         </collision>
         <inertial>
@@ -174,12 +174,12 @@
     <link name="fr3_link6">
         <visual name="fr3_link6_visual">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/visual/link6.dae"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/visual/link6.dae"/>
             </geometry>
         </visual>
         <collision name="fr3_link6_collision">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/collision/link6.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/collision/link6.stl"/>
             </geometry>
         </collision>
         <inertial>
@@ -201,12 +201,12 @@
     <link name="fr3_link7">
         <visual name="fr3_link7_visual">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/visual/link7.dae"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/visual/link7.dae"/>
             </geometry>
         </visual>
         <collision name="fr3_link7_collision">
             <geometry>
-                <mesh filename="package://franka_description/meshes/robot_arms/fr3/collision/link7.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/fr3/collision/link7.stl"/>
             </geometry>
         </collision>
         <inertial>
@@ -239,7 +239,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_base_link.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_base_link.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.1 0.1 0.1 1"/>
@@ -248,7 +248,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_base_link.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_base_link.stl"/>
             </geometry>
         </collision>
     </link>
@@ -266,7 +266,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_140_outer_knuckle.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_140_outer_knuckle.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.792156862745098 0.819607843137255 0.933333333333333 1"/>
@@ -275,7 +275,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_140_outer_knuckle.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_140_outer_knuckle.stl"/>
             </geometry>
         </collision>
     </link>
@@ -288,7 +288,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_140_outer_finger.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_140_outer_finger.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.1 0.1 0.1 1"/>
@@ -297,7 +297,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_140_outer_finger.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_140_outer_finger.stl"/>
             </geometry>
         </collision>
     </link>
@@ -310,7 +310,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_140_inner_finger.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_140_inner_finger.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.1 0.1 0.1 1"/>
@@ -319,7 +319,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_140_inner_finger.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_140_inner_finger.stl"/>
             </geometry>
         </collision>
     </link>
@@ -352,7 +352,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_140_inner_knuckle.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_140_inner_knuckle.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.1 0.1 0.1 1"/>
@@ -361,7 +361,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_140_inner_knuckle.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_140_inner_knuckle.stl"/>
             </geometry>
         </collision>
     </link>
@@ -374,7 +374,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_140_outer_knuckle.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_140_outer_knuckle.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.792156862745098 0.819607843137255 0.933333333333333 1"/>
@@ -383,7 +383,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_140_outer_knuckle.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_140_outer_knuckle.stl"/>
             </geometry>
         </collision>
     </link>
@@ -396,7 +396,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_140_outer_finger.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_140_outer_finger.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.1 0.1 0.1 1"/>
@@ -405,7 +405,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_140_outer_finger.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_140_outer_finger.stl"/>
             </geometry>
         </collision>
     </link>
@@ -418,7 +418,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_140_inner_finger.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_140_inner_finger.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.1 0.1 0.1 1"/>
@@ -427,7 +427,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_140_inner_finger.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_140_inner_finger.stl"/>
             </geometry>
         </collision>
     </link>
@@ -460,7 +460,7 @@
         <visual>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/visual/robotiq_arg2f_140_inner_knuckle.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/visual/robotiq_arg2f_140_inner_knuckle.stl"/>
             </geometry>
             <material name="">
                 <color rgba="0.1 0.1 0.1 1"/>
@@ -469,7 +469,7 @@
         <collision>
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="package://robotiq_2f_140_gripper_visualization/meshes/collision/robotiq_arg2f_140_inner_knuckle.stl"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/robotiq_2f_140_gripper_visualization/collision/robotiq_arg2f_140_inner_knuckle.stl"/>
             </geometry>
         </collision>
     </link>
