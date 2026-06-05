@@ -6,9 +6,10 @@ import tf2_ros
 from geometry_msgs.msg import Point, PointStamped, PoseStamped
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
+from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from std_msgs.msg import Float64MultiArray, Header
-from std_srvs.srv import SetBool
+from std_srvs.srv import SetBool, Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -27,6 +28,9 @@ class EEMotionController(Node):
         self.right_arm_tethering_point_vis_pub = self.create_publisher(
             MarkerArray, "right_arm/tether_points_vis", qos
         )
+        # We are the sole publisher of robot2/tether_points, so keep a local
+        # cache of what we last published instead of subscribing to the topic.
+        self.latest_robot_tether_points = None
 
         # Autonomy gate controls whether target points are published to the
         # controller-facing topic right_arm/tether_points.
@@ -35,6 +39,11 @@ class EEMotionController(Node):
             SetBool,
             "ee_motion_controller/set_autonomy_gate",
             self.set_autonomy_gate_callback,
+        )
+        self.go_to_current_pose_service = self.create_service(
+            Trigger,
+            "setGoToCurrentPose",
+            self.set_go_to_current_pose_callback,
         )
 
         self.target_pose_sub = self.create_subscription(
@@ -56,6 +65,77 @@ class EEMotionController(Node):
         state = "enabled" if self.autonomy_gate_enabled else "disabled"
         response.success = True
         response.message = f"Autonomy gate is {state}"
+        self.get_logger().info(response.message)
+        return response
+
+    def set_go_to_current_pose_callback(self, request, response):
+        del request
+
+        if (
+            self.latest_robot_tether_points is None
+            or len(self.latest_robot_tether_points.markers) == 0
+        ):
+            response.success = False
+            response.message = "No robot tether_points received yet"
+            return response
+
+        target_frame = f"{self.robot_ns}/base"
+        tether_msg = Float64MultiArray()
+        tether_marker_array = MarkerArray()
+
+        try:
+            for i, marker in enumerate(self.latest_robot_tether_points.markers):
+                point_stamped = PointStamped()
+                point_stamped.header = marker.header
+                point_stamped.point = marker.pose.position
+
+                transform = self.tf_buffer.lookup_transform(
+                    target_frame,
+                    point_stamped.header.frame_id,
+                    Time(),
+                )
+                transformed_point = tf2_geometry_msgs.do_transform_point(
+                    point_stamped, transform
+                )
+
+                tx = transformed_point.point.x
+                ty = transformed_point.point.y
+                tz = transformed_point.point.z
+                tether_msg.data.extend([tx, ty, tz])
+
+                tether_marker = Marker()
+                tether_marker.header.frame_id = target_frame
+                tether_marker.header.stamp = self.get_clock().now().to_msg()
+                tether_marker.ns = "tether_points"
+                tether_marker.id = i
+                tether_marker.type = Marker.SPHERE
+                tether_marker.action = Marker.ADD
+                tether_marker.pose.position.x = tx
+                tether_marker.pose.position.y = ty
+                tether_marker.pose.position.z = tz
+                tether_marker.pose.orientation.w = 1.0
+                tether_marker.scale.x = 0.01
+                tether_marker.scale.y = 0.01
+                tether_marker.scale.z = 0.01
+                tether_marker.color.r = 0.0
+                tether_marker.color.g = 1.0
+                tether_marker.color.b = 0.0
+                tether_marker.color.a = 1.0
+                tether_marker_array.markers.append(tether_marker)
+        except Exception as exc:
+            response.success = False
+            response.message = f"Transform failed: {exc}"
+            self.get_logger().warn(response.message)
+            return response
+
+        self.right_arm_tethering_point_pub.publish(tether_msg)
+        self.right_arm_tethering_point_vis_pub.publish(tether_marker_array)
+
+        response.success = True
+        response.message = (
+            f"Published {len(self.latest_robot_tether_points.markers)} tether points "
+            f"in {target_frame}"
+        )
         self.get_logger().info(response.message)
         return response
 
@@ -134,6 +214,7 @@ class EEMotionController(Node):
             tether_marker.color.a = 1.0
             tether_marker_array.markers.append(tether_marker)
 
+        self.latest_robot_tether_points = marker_array
         self.robot2_arm_tether_target_pub.publish(marker_array)
         if self.autonomy_gate_enabled:
             self.right_arm_tethering_point_pub.publish(tether_msg)
