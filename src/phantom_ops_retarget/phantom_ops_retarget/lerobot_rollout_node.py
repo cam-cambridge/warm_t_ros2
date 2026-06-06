@@ -66,6 +66,14 @@ class LerobotRolloutNode(Node):
         )
         self.pose_buffer = deque(maxlen=100)
 
+        self.gripper_sub = self.create_subscription(
+            Float64,
+            "/gripper/current_distance",
+            self.gripper_callback,
+            10,
+        )
+        self.gripper_buffer = deque(maxlen=100)
+
         # Absolute (x, y, z, roll, pitch, yaw) + frame of the pose returned by
         # the most recent observation; used as the reference for delta actions.
         self.last_state = None
@@ -75,6 +83,14 @@ class LerobotRolloutNode(Node):
 
         self.get_logger().info(
             f"LerobotRolloutNode started for robot_name={self.robot_name}"
+        )
+
+    def gripper_callback(self, msg: Float64):
+        fake_header = Header()
+        fake_header.stamp = self.get_clock().now().to_msg()
+
+        self.gripper_buffer.append(
+            (self._stamp_to_sec(fake_header), copy.deepcopy(msg))
         )
 
     def image_callback_d405(self, msg: CompressedImage):
@@ -199,7 +215,7 @@ class LerobotRolloutNode(Node):
         self.pose_pub.publish(pose_msg)
 
         gripper_msg = Float64()
-        gripper_msg.data = gripper
+        gripper_msg.data = gripper * 3
         self.gripper_pub.publish(gripper_msg)
 
         self._publish_delta_marker(ref, dx, dy, dz)
@@ -236,6 +252,7 @@ class LerobotRolloutNode(Node):
         # Match D415 and pose to D405 by camera/header timestamp.
         d415_match = self._find_closest(self.image_buffer_d415, target_stamp, 0)
         pose_match = self._find_closest(self.pose_buffer, target_stamp, 0)
+        gripper_match = self._find_closest(self.gripper_buffer, target_stamp, 0)
 
         if d415_match is None:
             self._reply_error("no D415 image received yet")
@@ -243,9 +260,13 @@ class LerobotRolloutNode(Node):
         if pose_match is None:
             self._reply_error("no pose received yet")
             return
+        if gripper_match is None:
+            self._reply_error("no gripper data received yet")
+            return
 
         d415_stamp, d415_msg = d415_match
         pose_stamp, pose_msg = pose_match
+        gripper_stamp, gripper_msg = gripper_match
 
         pose = pose_msg.pose
         roll, pitch, yaw = self._euler_from_quaternion(
@@ -285,6 +306,11 @@ class LerobotRolloutNode(Node):
                     "z": pose.orientation.z,
                     "w": pose.orientation.w,
                 },
+            },
+            "gripper": {
+                "distance": gripper_msg.data,
+                "stamp": gripper_stamp,
+                "dt": gripper_stamp - target_stamp,
             },
         }
 
