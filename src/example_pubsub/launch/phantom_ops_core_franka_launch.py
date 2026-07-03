@@ -73,22 +73,5 @@ def generate_launch_description():
         julia_nodes.append(julia_process)
 
     return LaunchDescription(
-        [
-            broadcaster_node,
-            *julia_nodes,
-            filter_node,
-            retarget_node,
-            Node(
-                package="foxglove_bridge",
-                executable="foxglove_bridge",
-                output="screen",
-                arguments=["--ros-args", "--log-level", "fatal"],
-                parameters=[
-                    {
-                        "port": 8765,
-                        "send_buffer_limit": 10000000,
-                    }
-                ],
-            ),
-        ]
+        [broadcaster_node, *julia_nodes, filter_node, retarget_node]
     )
