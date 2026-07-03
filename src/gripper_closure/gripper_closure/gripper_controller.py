@@ -54,6 +54,12 @@ class RobotiqModbusController(Node):
         time.sleep(3.0)  # Wait for calibration open/close stroke
         self.get_logger().info("Activation complete.")
 
+        msg = Float64()
+        msg.data = 0.2
+        self.listener_callback(
+            msg
+        )  # Open gripper to 20cm to ensure it's fully open after calibration
+
     def publish_gripper_state(self):
         try:
             # Robotiq's status registers start at 2000.
@@ -92,8 +98,7 @@ class RobotiqModbusController(Node):
 
         # 2. Safety Clamping (0.001 to 0.14m)
         if target_width > 0.1:
-            target_width = 0.06
-            # target_width = self.width_limit
+            target_width = 0.08
         else:
             target_width = 0.001
 
