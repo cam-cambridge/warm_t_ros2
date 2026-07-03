@@ -1,3 +1,4 @@
+import math
 import os
 
 from launch import LaunchDescription
@@ -14,6 +15,24 @@ def generate_launch_description():
         "rs_launch.py",
     )
 
+    d405_to_robotiq_transform_node = Node(
+        package="tf2_ros",
+        executable="static_transform_publisher",
+        name="d405_to_robotiq_broadcaster",
+        output="screen",
+        emulate_tty=True,
+        arguments=[
+            str(-0.05),
+            str(0.0),
+            str(0.05),
+            str(0 / 180.0 * math.pi),
+            str(-90.0 / 180.0 * math.pi),
+            str(180.0 / 180.0 * math.pi),
+            "robot2/robotiq_140_robotiq_arg2f_base_link",
+            "camera_d405_link",
+        ],
+    )
+
     return LaunchDescription(
         [
             # D415 camera
@@ -23,7 +42,8 @@ def generate_launch_description():
                     ("serial_no", "_151622060391"),
                     ("camera_name", "camera_d415"),
                     ("camera_namespace", "D415"),
-                    ("align_depth.enable", "true"),
+                    ("align_depth.enable", "false"),
+                    ("enable_depth", "false"),
                 ],
             ),
             # D405 camera
@@ -33,7 +53,8 @@ def generate_launch_description():
                     ("serial_no", "_218622271107"),
                     ("camera_name", "camera_d405"),
                     ("camera_namespace", "D405"),
-                    ("align_depth.enable", "true"),
+                    ("align_depth.enable", "false"),
+                    ("enable_depth", "false"),
                 ],
             ),
             # Rosbag recorder node
@@ -63,5 +84,6 @@ def generate_launch_description():
                 name="gripper_controller",
                 output="screen",
             ),
+            d405_to_robotiq_transform_node,
         ]
     )

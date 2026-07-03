@@ -11,11 +11,21 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     bag_path = LaunchConfiguration("bag")
+    lerobot_dataset_path = LaunchConfiguration("lerobot_dataset_path")
 
     declare_bag = DeclareLaunchArgument(
         "bag",
         default_value=("/does/not/exist/path/to/your/bag.mcap"),
         description="Path to the rosbag (.mcap) file to play.",
+    )
+
+    declare_lerobot_dataset_path = DeclareLaunchArgument(
+        "lerobot_dataset_path",
+        default_value="",
+        description=(
+            "Path to a LeRobot dataset directory containing "
+            "first_episode_frames.json"
+        ),
     )
 
     web_server_node = Node(
@@ -30,10 +40,7 @@ def generate_launch_description():
         executable="lerobot_rollout_node",
         name="lerobot_rollout_node",
         output="screen",
-        parameters=[{"use_sim_time": True}],
-        remappings=[
-            ("/lerobot/gripper_command", "/hand/finger_distance"),
-        ],
+        parameters=[{"lerobot_dataset_path": lerobot_dataset_path}],
     )
 
     ee_motion_controller_node = Node(
@@ -41,10 +48,10 @@ def generate_launch_description():
         executable="ee_motion_controller",
         name="ee_motion_controller",
         output="screen",
-        parameters=[{"use_sim_time": True}],
         remappings=[
             ("right_arm/tether_points", "/vmc2/arm/tether_points"),
             ("robot2/tether_points", "/vmc2/robot/tether_points"),
+            ("/lerobot/gripper_command", "/hand/finger_distance"),
         ],
     )
 
@@ -64,7 +71,7 @@ def generate_launch_description():
         "robot2": [0.0, translation, 0.0, -rotation, 0.0, 0.0],
     }
     robot_state_publisher_nodes = []
-    for ns in ["robot1", "robot2"]:
+    for ns in ["robot2"]:
         # Publish transforms for the linked joints of the Franka robot calculated from
         # the spoofer joint states. This node also publishes the robot description.
         # we use a panda model here for convenience.
@@ -167,33 +174,17 @@ def generate_launch_description():
             "/robot2/franka_robot_state_broadcaster/current_pose",
             "/robot2/franka/joint_states",
             "/robot2/joint_states",
+            "/gripper/current_distance",
         ],
         output="screen",
-    )
-
-    d405_to_robotiq_transform_node = Node(
-        package="tf2_ros",
-        executable="static_transform_publisher",
-        name="d405_to_robotiq_broadcaster",
-        output="screen",
-        emulate_tty=True,
-        arguments=[
-            str(0.05),
-            str(0.0),
-            str(0.05),
-            str(90 / 180.0 * math.pi),
-            str(0.0),
-            str(0.0),
-            "robot2/robotiq_140_robotiq_arg2f_base_link",
-            "camera_d405_color_optical_frame",
-        ],
     )
 
     resource_dir = (
         Path(get_package_share_directory("virtual_model_controller")) / "resource"
     )
-    fn = resource_dir / "ros2_real_robot_multithread.jl"
-    config_file = resource_dir / "vmc_config_franka_irl.toml"
+    fn = resource_dir / "ros2_real_robot_with_integral.jl"
+    # fn = resource_dir / "ros2_real_robot_multithread.jl"
+    config_file = resource_dir / "vmc_config_franka_irl_autonomy.toml"
     urdf_path = os.path.join(
         get_package_share_directory("example_pubsub"),
         "resource/urdfs",
@@ -201,7 +192,7 @@ def generate_launch_description():
     )
     julia_nodes = []
 
-    for namespace, robot_namespace in zip(["vmc1", "vmc2"], ["robot1", "robot2"]):
+    for namespace, robot_namespace in zip(["vmc2"], ["robot2"]):
         julia_process = ExecuteProcess(
             cmd=[
                 "julia",
@@ -224,11 +215,11 @@ def generate_launch_description():
         [
             web_server_node,
             declare_bag,
+            declare_lerobot_dataset_path,
             rollout_node,
             ee_motion_controller_node,
             *robot_state_publisher_nodes,
             *julia_nodes,
             bag_play,
-            d405_to_robotiq_transform_node,
         ]
     )
