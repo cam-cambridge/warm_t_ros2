@@ -1,16 +1,90 @@
 #!/usr/bin/env python3
 
+import math
+
 import rclpy
 import tf2_geometry_msgs
 import tf2_ros
-from geometry_msgs.msg import Point, PointStamped, PoseStamped
+from geometry_msgs.msg import Point, PointStamped, Pose, PoseStamped
+from nav_msgs.msg import Path
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
-from std_msgs.msg import Float64MultiArray, Header
+from std_msgs.msg import Float64, Float64MultiArray, Header
 from std_srvs.srv import SetBool, Trigger
 from visualization_msgs.msg import Marker, MarkerArray
+
+
+def quaternion_angle(q1, q2) -> float:
+    """
+    Returns the shortest angular difference [rad]
+    between two unit quaternions.
+    """
+
+    dot = q1.x * q2.x + q1.y * q2.y + q1.z * q2.z + q1.w * q2.w
+
+    # q and -q represent the same rotation
+    dot = abs(dot)
+
+    # numerical safety
+    dot = max(min(dot, 1.0), -1.0)
+
+    return 2.0 * math.acos(dot)
+
+
+def pose_cost(
+    current_pose: Pose,
+    candidate_pose: Pose,
+    position_weight: float = 1.0,
+    orientation_weight: float = 0.5,
+) -> float:
+    """
+    Combined SE(3) distance metric.
+    """
+
+    dx = current_pose.position.x - candidate_pose.position.x
+    dy = current_pose.position.y - candidate_pose.position.y
+    dz = current_pose.position.z - candidate_pose.position.z
+
+    position_error_sq = dx * dx + dy * dy + dz * dz
+
+    theta = quaternion_angle(current_pose.orientation, candidate_pose.orientation)
+
+    orientation_error_sq = theta * theta
+
+    return (
+        position_weight * position_error_sq + orientation_weight * orientation_error_sq
+    )
+
+
+def find_closest_path_index(
+    current_pose: Pose,
+    path: Path,
+    position_weight: float = 1.0,
+    orientation_weight: float = 0.5,
+) -> int:
+
+    if len(path.poses) == 0:
+        return -1
+
+    best_idx = 0
+    best_cost = float("inf")
+
+    for i, pose_stamped in enumerate(path.poses):
+
+        cost = pose_cost(
+            current_pose=current_pose,
+            candidate_pose=pose_stamped.pose,
+            position_weight=position_weight,
+            orientation_weight=orientation_weight,
+        )
+
+        if cost < best_cost:
+            best_cost = cost
+            best_idx = i
+
+    return best_idx
 
 
 class EEMotionController(Node):
@@ -19,14 +93,20 @@ class EEMotionController(Node):
 
         qos = QoSProfile(depth=10)
 
+        self.robot_ns = "robot2"
+        arm_mapping = {
+            "robot1": "left_arm",
+            "robot2": "right_arm",
+        }
+
         self.robot2_arm_tether_target_pub = self.create_publisher(
-            MarkerArray, "robot2/tether_points", qos
+            MarkerArray, f"{self.robot_ns}/tether_points", qos
         )
         self.right_arm_tethering_point_pub = self.create_publisher(
-            Float64MultiArray, "right_arm/tether_points", qos
+            Float64MultiArray, f"{arm_mapping[self.robot_ns]}/tether_points", qos
         )
         self.right_arm_tethering_point_vis_pub = self.create_publisher(
-            MarkerArray, "right_arm/tether_points_vis", qos
+            MarkerArray, f"{arm_mapping[self.robot_ns]}/tether_points_vis", qos
         )
         # We are the sole publisher of robot2/tether_points, so keep a local
         # cache of what we last published instead of subscribing to the topic.
@@ -46,9 +126,41 @@ class EEMotionController(Node):
             self.set_go_to_current_pose_callback,
         )
 
-        self.target_pose_sub = self.create_subscription(
-            PoseStamped, "/lerobot/target_pose", self.target_pose_callback, qos
+        self.target_trajectory_sub = self.create_subscription(
+            Path,
+            "/lerobot/target_trajectory",
+            self.target_trajectory_callback,
+            qos,
         )
+        self.target_gripper_trajectory_sub = self.create_subscription(
+            Float64MultiArray,
+            "/lerobot/target_gripper_trajectory",
+            self.target_gripper_trajectory_callback,
+            qos,
+        )
+        self.gripper_command_pub = self.create_publisher(
+            Float64, "/lerobot/gripper_command", qos
+        )
+        self.min_lookahead_points = 1
+        self.max_lookahead_points = 3
+        self.lookahead_points = 2
+        self.speed_for_max_lookahead = 0.3  # m/s
+        self.current_speed_mps = 0.0
+        self.prev_pose_for_speed = None
+        self.prev_pose_time = None
+        self.latest_target_trajectory = None
+        self.latest_target_gripper_trajectory = None
+
+        self.current_pose_sub = self.create_subscription(
+            PoseStamped,
+            f"/{self.robot_ns}/franka_robot_state_broadcaster/current_pose",
+            self.current_pose_callback,
+            qos,
+        )
+        self.current_pose = None
+
+        # Control loop timer
+        self.control_loop_timer = self.create_timer(0.1, self.control_loop)
 
         self.robot_ns = "robot2"
         self.end_effector_frame = f"{self.robot_ns}/robotiq_140_robotiq_arg2f_base_link"
@@ -82,6 +194,7 @@ class EEMotionController(Node):
         target_frame = f"{self.robot_ns}/base"
         tether_msg = Float64MultiArray()
         tether_marker_array = MarkerArray()
+        tether_markers = []
 
         try:
             for i, marker in enumerate(self.latest_robot_tether_points.markers):
@@ -121,13 +234,14 @@ class EEMotionController(Node):
                 tether_marker.color.g = 1.0
                 tether_marker.color.b = 0.0
                 tether_marker.color.a = 1.0
-                tether_marker_array.markers.append(tether_marker)
+                tether_markers.append(tether_marker)
         except Exception as exc:
             response.success = False
             response.message = f"Transform failed: {exc}"
             self.get_logger().warn(response.message)
             return response
 
+            tether_marker_array.markers = tether_markers
         self.right_arm_tethering_point_pub.publish(tether_msg)
         self.right_arm_tethering_point_vis_pub.publish(tether_marker_array)
 
@@ -139,20 +253,119 @@ class EEMotionController(Node):
         self.get_logger().info(response.message)
         return response
 
-    def target_pose_callback(self, msg):
+    def current_pose_callback(self, msg):
+        now = self.get_clock().now()
+        if self.prev_pose_for_speed is not None and self.prev_pose_time is not None:
+            dt = (now - self.prev_pose_time).nanoseconds / 1e9
+            if dt > 1e-6:
+                dx = msg.pose.position.x - self.prev_pose_for_speed.position.x
+                dy = msg.pose.position.y - self.prev_pose_for_speed.position.y
+                dz = msg.pose.position.z - self.prev_pose_for_speed.position.z
+                instant_speed = math.sqrt(dx * dx + dy * dy + dz * dz) / dt
+                # Light smoothing to reduce jitter in lookahead changes.
+                self.current_speed_mps = (
+                    0.8 * self.current_speed_mps + 0.2 * instant_speed
+                )
+
+        self.prev_pose_for_speed = msg.pose
+        self.prev_pose_time = now
+        self.current_pose = msg
+        self.current_pose.header.stamp = now.to_msg()
+
+    def _dynamic_lookahead_points(self) -> int:
+        if self.speed_for_max_lookahead <= 0.0:
+            return self.lookahead_points
+
+        if self.current_speed_mps < self.speed_for_max_lookahead:
+            dynamic_lookahead = min(
+                self.max_lookahead_points, self.lookahead_points + 1
+            )
+        else:
+            dynamic_lookahead = max(
+                self.min_lookahead_points, self.lookahead_points - 1
+            )
+            speed_ratio = 0.0  # avoid jitter when nearly stationary
+
+        self.lookahead_points = dynamic_lookahead
+        return int(round(dynamic_lookahead))
+
+    def target_trajectory_callback(self, msg):
+        self.latest_target_trajectory = msg
+
+    def target_gripper_trajectory_callback(self, msg):
+        self.latest_target_gripper_trajectory = msg
+
+    def control_loop(self):
+        if (
+            self.current_pose is None
+            or self.latest_target_trajectory is None
+            or self.latest_target_gripper_trajectory is None
+        ):
+            return
+
+        # Check if pose and trajectory are not too stale
+        now = self.get_clock().now()
+        pose_age = (
+            now - Time.from_msg(self.current_pose.header.stamp)
+        ).nanoseconds / 1e9
+        trajectory_age = (
+            now - Time.from_msg(self.latest_target_trajectory.header.stamp)
+        ).nanoseconds / 1e9
+        max_age = 6.0  # seconds
+
+        if pose_age > max_age or trajectory_age > max_age:
+            self.get_logger().warn(
+                f"Data too stale: pose_age={pose_age:.3f}s, trajectory_age={trajectory_age:.3f}s",
+                throttle_duration_sec=1.0,
+            )
+            return
+
+        target_path = self.latest_target_trajectory
+        current_pose = self.current_pose.pose
+        closest_idx = find_closest_path_index(
+            current_pose,
+            target_path,
+            position_weight=1.0,
+            orientation_weight=0.25,
+        )
+
+        lookahead_points = self._dynamic_lookahead_points()
+        self.get_logger().info(
+            f"Closest path index: {closest_idx}, Lookahead points: {lookahead_points}, current_speed_mps: {self.current_speed_mps:.3f}",
+            throttle_duration_sec=0.5,
+        )
+
+        # Find index where trajectory drops below table (z < 0)
+        below_table_idx = len(target_path.poses) - 1  # default to end of path
+        for i, pose_stamped in enumerate(target_path.poses):
+            if pose_stamped.pose.position.z < 0:
+                below_table_idx = i
+                break
+
+        target_idx = min(closest_idx + lookahead_points, below_table_idx)
+
+        if target_idx >= len(self.latest_target_gripper_trajectory.data):
+            self.get_logger().warn(
+                "Gripper trajectory is shorter than the pose trajectory; skipping gripper publish"
+            )
+            return
+
+        waypoint = target_path.poses[target_idx].pose
+        gripper_command = self.latest_target_gripper_trajectory.data[closest_idx]
+
         # msg is in robot/world frame
-        px = msg.pose.position.x
-        py = msg.pose.position.y
-        pz = msg.pose.position.z
+        px = waypoint.position.x
+        py = waypoint.position.y
+        pz = waypoint.position.z
 
         # Extract rotation from orientation
-        qx = msg.pose.orientation.x
-        qy = msg.pose.orientation.y
-        qz = msg.pose.orientation.z
-        qw = msg.pose.orientation.w
+        qx = waypoint.orientation.x
+        qy = waypoint.orientation.y
+        qz = waypoint.orientation.z
+        qw = waypoint.orientation.w
         rotation = Rotation.from_quat([qx, qy, qz, qw])
 
-        radius = 0.05
+        radius = 0.2
         offsets = [
             (radius, 0.0, 0.0),
             (-radius * 0.5, radius * 0.866, 0.0),
@@ -160,8 +373,10 @@ class EEMotionController(Node):
         ]
 
         marker_array = MarkerArray()
+        robot_markers = []
         tether_msg = Float64MultiArray()
         tether_marker_array = MarkerArray()
+        tether_markers = []
 
         for i, (dx, dy, dz) in enumerate(offsets):
             # tether point on the robot in end effector frame
@@ -183,7 +398,7 @@ class EEMotionController(Node):
             marker.color.g = 0.0
             marker.color.b = 0.0
             marker.color.a = 1.0
-            marker_array.markers.append(marker)
+            robot_markers.append(marker)
 
             # Apply rotation to offset
             rotated_offset = rotation.apply([dx, dy, dz])
@@ -212,10 +427,16 @@ class EEMotionController(Node):
             tether_marker.color.g = 1.0
             tether_marker.color.b = 0.0
             tether_marker.color.a = 1.0
-            tether_marker_array.markers.append(tether_marker)
+            tether_markers.append(tether_marker)
 
+        marker_array.markers = robot_markers
+        tether_marker_array.markers = tether_markers
         self.latest_robot_tether_points = marker_array
         self.robot2_arm_tether_target_pub.publish(marker_array)
+        gripper_msg = Float64()
+
+        gripper_msg.data = gripper_command
+        self.gripper_command_pub.publish(gripper_msg)
         if self.autonomy_gate_enabled:
             self.right_arm_tethering_point_pub.publish(tether_msg)
         self.right_arm_tethering_point_vis_pub.publish(tether_marker_array)
