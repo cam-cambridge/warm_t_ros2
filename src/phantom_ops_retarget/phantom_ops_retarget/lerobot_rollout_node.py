@@ -1,15 +1,21 @@
 import copy
 import json
 import math
+import random
 from collections import deque
+from pathlib import Path as FilePath
 
+import numpy as np
 import rclpy
 import zmq
-from geometry_msgs.msg import Point, PoseStamped
+from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
+from nav_msgs.msg import Path
 from rclpy.node import Node
+from scipy.spatial.transform import Rotation, Slerp
 from sensor_msgs.msg import CompressedImage
-from std_msgs.msg import Float64
-from visualization_msgs.msg import Marker
+from std_msgs.msg import Float64, Float64MultiArray, Header
+from std_srvs.srv import Trigger
+from visualization_msgs.msg import Marker, MarkerArray
 
 
 class LerobotRolloutNode(Node):
@@ -17,16 +23,28 @@ class LerobotRolloutNode(Node):
         super().__init__("lerobot_rollout_node")
 
         self.declare_parameter("robot_name", "robot2")
+        self.declare_parameter("lerobot_dataset_path", "")
+        self.declare_parameter("picked_pose_reached_tolerance", 0.02)
         self.robot_name = (
             self.get_parameter("robot_name").get_parameter_value().string_value
+        )
+        self.dataset_path = (
+            self.get_parameter("lerobot_dataset_path")
+            .get_parameter_value()
+            .string_value
+        )
+        self.picked_pose_reached_tolerance = (
+            self.get_parameter("picked_pose_reached_tolerance")
+            .get_parameter_value()
+            .double_value
         )
         self.base_frame = f"{self.robot_name}/base"
 
         # Actions are deltas applied to the last observation pose. The result
-        # is published as an absolute target pose; the gripper goes separately.
+        # is published as an absolute target pose and matching gripper path.
         self.pose_pub = self.create_publisher(PoseStamped, "/lerobot/target_pose", 10)
-        self.gripper_pub = self.create_publisher(
-            Float64, "/lerobot/gripper_command", 10
+        self.gripper_trajectory_pub = self.create_publisher(
+            Float64MultiArray, "/lerobot/target_gripper_trajectory", 10
         )
         # Visualises the delta translation as an arrow from the current pose.
         self.marker_pub = self.create_publisher(Marker, "/lerobot/action_marker", 10)
@@ -74,9 +92,34 @@ class LerobotRolloutNode(Node):
         )
         self.gripper_buffer = deque(maxlen=100)
 
+        self.trajectory_pub = self.create_publisher(
+            Path, "/lerobot/target_trajectory", 10
+        )
+
         # Absolute (x, y, z, roll, pitch, yaw) + frame of the pose returned by
         # the most recent observation; used as the reference for delta actions.
         self.last_state = None
+
+        # Latest live robot pose, used to detect when a sampled ee pose is reached.
+        self.latest_pose_xyz = None
+        self.latest_pose_quat = None
+        self.picked_trajectory_waypoints = []
+        self.picked_trajectory_grippers = []
+        self.sampled_ee_poses = self._load_dataset_ee_poses(self.dataset_path)
+        self.picked_ee_pose_target = None
+        self.pick_first_episode_pose_service = self.create_service(
+            Trigger,
+            "pickFirstEpisodePose",
+            self.pick_first_episode_pose_callback,
+        )
+        self.toggle_suppress_action_service = self.create_service(
+            Trigger,
+            "toggleSuppressAction",
+            self.toggle_suppress_action_callback,
+        )
+        self.suppress_action = (
+            False  # suppress action marker while moving to a picked pose
+        )
 
         # Poll the ZMQ socket for requests without blocking the executor.
         self.zmq_timer = self.create_timer(0.01, self.poll_zmq)
@@ -105,6 +148,68 @@ class LerobotRolloutNode(Node):
     def pose_callback(self, msg: PoseStamped):
         # PoseStamped carries a header, so match poses by their own timestamp.
         self.pose_buffer.append((self._stamp_to_sec(msg.header), copy.deepcopy(msg)))
+        self.latest_pose_xyz = (
+            msg.pose.position.x,
+            msg.pose.position.y,
+            msg.pose.position.z,
+        )
+        self.latest_pose_quat = (
+            msg.pose.orientation.x,
+            msg.pose.orientation.y,
+            msg.pose.orientation.z,
+            msg.pose.orientation.w,
+        )
+
+        if self.suppress_action:
+            if self.picked_ee_pose_target is None:
+                self.suppress_action = False
+                self.get_logger().warn(
+                    "suppress_action enabled without a picked target; disabling it"
+                )
+                return
+
+            self._publish_picked_trajectory()
+
+            tx, ty, tz, qx, qy, qz, qw = self.picked_ee_pose_target
+            target_pos = np.array([tx, ty, tz])
+            target_rot = Rotation.from_quat([qx, qy, qz, qw])
+
+            current_pos = np.array(self.latest_pose_xyz)
+            current_rot = Rotation.from_quat(
+                [
+                    msg.pose.orientation.x,
+                    msg.pose.orientation.y,
+                    msg.pose.orientation.z,
+                    msg.pose.orientation.w,
+                ]
+            )
+            delta_pos = np.linalg.norm(current_pos - target_pos)
+            delta_rot = np.linalg.norm((current_rot * target_rot.inv()).as_rotvec())
+
+            if (
+                delta_pos <= self.picked_pose_reached_tolerance
+                and delta_rot <= 2.0 / 180.0 * math.pi
+            ):
+                self.suppress_action = False
+                self.picked_trajectory_waypoints = []
+                self.picked_trajectory_grippers = []
+                self.get_logger().info(
+                    "Picked ee pose reached; re-enabling action marker publishing"
+                )
+
+    def toggle_suppress_action_callback(self, request, response):
+        del request
+        self.suppress_action = not self.suppress_action
+
+        if not self.suppress_action:
+            self.picked_trajectory_waypoints = []
+            self.picked_trajectory_grippers = []
+
+        state = "enabled" if self.suppress_action else "disabled"
+        response.success = True
+        response.message = f"suppress_action is now {state}"
+        self.get_logger().info(response.message)
+        return response
 
     @staticmethod
     def _stamp_to_sec(header) -> float:
@@ -115,6 +220,125 @@ class LerobotRolloutNode(Node):
         if not buffer:
             return None
         return min(buffer, key=lambda item: abs(item[idx] - target))
+
+    def _load_dataset_ee_poses(self, dataset_path):
+        if not dataset_path:
+            self.get_logger().info(
+                "No lerobot_dataset_path provided; pickFirstEpisodePose will be unavailable"
+            )
+            return []
+        else:
+            self.get_logger().info(
+                f"Loading first-frame ee poses from dataset path: {dataset_path}"
+            )
+
+        frames_path = FilePath(dataset_path) / "first_episode_frames.json"
+        if not frames_path.exists():
+            self.get_logger().warn(
+                f"Dataset file not found: {frames_path}; pickFirstEpisodePose unavailable"
+            )
+            return []
+
+        try:
+            with frames_path.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+
+            poses = [e["data"]["observation.ee_pos"] for e in data["episodes"]]
+        except Exception as exc:
+            self.get_logger().warn(f"Failed loading {frames_path}: {exc}")
+            return []
+
+        self.get_logger().info(
+            f"Loaded {len(poses)} first-frame ee poses from {frames_path}"
+        )
+        return poses
+
+    def pick_first_episode_pose_callback(self, request, response):
+        if not self.sampled_ee_poses:
+            response.success = False
+            response.message = (
+                "No first-frame ee poses loaded; check lerobot_dataset_path and "
+                "first_episode_frames.json"
+            )
+            return response
+
+        if self.latest_pose_xyz is None:
+            response.success = False
+            response.message = "No live robot pose received yet"
+            return response
+
+        self.picked_ee_pose_target = random.choice(self.sampled_ee_poses)
+        delta_xyz = [
+            self.picked_ee_pose_target[0] - self.latest_pose_xyz[0],
+            self.picked_ee_pose_target[1] - self.latest_pose_xyz[1],
+            self.picked_ee_pose_target[2] - self.latest_pose_xyz[2],
+        ]
+
+        # visualise the action vector
+        self._publish_delta_marker(
+            {
+                "x": self.latest_pose_xyz[0],
+                "y": self.latest_pose_xyz[1],
+                "z": self.latest_pose_xyz[2],
+            },
+            delta_xyz[0],
+            delta_xyz[1],
+            delta_xyz[2],
+        )
+
+        # Command the robot toward the picked first-frame pose through the
+        # trajectory topic used by the motion controller.
+        tx, ty, tz, qx, qy, qz, qw = self.picked_ee_pose_target
+        start_xyz = np.array(self.latest_pose_xyz)
+        target_xyz = np.array([tx, ty, tz])
+
+        if self.latest_pose_quat is not None:
+            start_quat = self.latest_pose_quat
+        elif self.last_state is not None:
+            start_quat = self._quaternion_from_euler(
+                self.last_state["roll"],
+                self.last_state["pitch"],
+                self.last_state["yaw"],
+            )
+        else:
+            start_quat = (qx, qy, qz, qw)
+
+        quat_keyframes = Rotation.from_quat([start_quat, (qx, qy, qz, qw)])
+        slerp = Slerp([0.0, 1.0], quat_keyframes)
+
+        num_points = 10
+        gripper_target = (
+            self.last_state["gripper"] if self.last_state is not None else 0.0
+        )
+        self.picked_trajectory_waypoints = []
+        self.picked_trajectory_grippers = []
+        for i in range(num_points):
+            alpha = i / (num_points - 1)
+            interp_xyz = (1.0 - alpha) * start_xyz + alpha * target_xyz
+            interp_quat = slerp([alpha])[0].as_quat()
+            self.picked_trajectory_waypoints.append(
+                (
+                    float(interp_xyz[0]),
+                    float(interp_xyz[1]),
+                    float(interp_xyz[2]),
+                    float(interp_quat[0]),
+                    float(interp_quat[1]),
+                    float(interp_quat[2]),
+                    float(interp_quat[3]),
+                )
+            )
+            self.picked_trajectory_grippers.append(float(gripper_target))
+        self._publish_picked_trajectory()
+
+        response.success = True
+        response.message = (
+            "Picked first-frame ee pose and published trajectory/marker at "
+            f"({self.picked_ee_pose_target[0]:.4f}, {self.picked_ee_pose_target[1]:.4f}, {self.picked_ee_pose_target[2]:.4f}); "
+            "action marker publishing is temporarily suppressed until pose is reached"
+        )
+        self.suppress_action = True
+        self.get_logger().info(response.message)
+        return response
 
     @staticmethod
     def _euler_from_quaternion(x, y, z, w):
@@ -175,50 +399,92 @@ class LerobotRolloutNode(Node):
 
     def _handle_action(self, payload: dict):
         action = payload.get("action")
-        if not isinstance(action, (list, tuple)) or len(action) != 7:
-            self._reply_error(
-                "action must be a 7-element "
-                "[dx, dy, dz, droll, dpitch, dyaw, gripper] vector"
-            )
-            return
-        try:
-            values = [float(v) for v in action]
-        except (TypeError, ValueError):
-            self._reply_error("action vector must contain numbers")
-            return
+        delta_trajectory = []
+        if isinstance(action, (list, tuple)):
+            if len(action) != 7:
+                self._reply_error(
+                    "action must be a 7-element "
+                    "[dx, dy, dz, droll, dpitch, dyaw, gripper] vector"
+                )
+                return
+            try:
+                values = [float(v) for v in action]
+                delta_trajectory.append(values)
+            except (TypeError, ValueError):
+                self._reply_error("action vector must contain numbers")
+                return
+            if self.last_state is None:
+                self._reply_error(
+                    "no observation returned yet; cannot apply a delta action"
+                )
+                return
+        elif isinstance(action, dict):
+            timesteps = set()
+            for k, v in action.items():
+                k_fields = k.split(".")
+                timestep = int(k_fields[1][1:])
+                timesteps.add(timestep)
+            max_timesteps = max(timesteps)
+
+            for i in range(max_timesteps + 1):
+                action_vector = [
+                    action.get(f"eef.t{i}.x.pos", 0.0),
+                    action.get(f"eef.t{i}.y.pos", 0.0),
+                    action.get(f"eef.t{i}.z.pos", 0.0),
+                    action.get(f"eef.t{i}.roll.pos", 0.0),
+                    action.get(f"eef.t{i}.pitch.pos", 0.0),
+                    action.get(f"eef.t{i}.yaw.pos", 0.0),
+                    action.get(f"gripper.t{i}.pos", 0.0),
+                ]
+                delta_trajectory.append(action_vector)
+                # print(action_vector)
+
         if self.last_state is None:
-            self._reply_error(
-                "no observation returned yet; cannot apply a delta action"
-            )
+            self._reply_error("no observation returned yet; cannot apply a delta action")
             return
 
-        dx, dy, dz, droll, dpitch, dyaw, gripper = values
+        absolute_trajectory = []
         ref = self.last_state
-        abs_x = ref["x"] + dx
-        abs_y = ref["y"] + dy
-        abs_z = ref["z"] + dz
-        abs_roll = ref["roll"] + droll
-        abs_pitch = ref["pitch"] + dpitch
-        abs_yaw = ref["yaw"] + dyaw
-        qx, qy, qz, qw = self._quaternion_from_euler(abs_roll, abs_pitch, abs_yaw)
+        for i, values in enumerate(np.cumsum(delta_trajectory, axis=0)):
+            dx, dy, dz, droll, dpitch, dyaw, gripper = values
+            gripper = delta_trajectory[i][6]  # use the non-cumulative gripper command
+            abs_x = ref["x"] + dx
+            abs_y = ref["y"] + dy
+            abs_z = ref["z"] + dz
+            abs_roll = ref["roll"] + droll
+            abs_pitch = ref["pitch"] + dpitch
+            abs_yaw = ref["yaw"] + dyaw
+            qx, qy, qz, qw = self._quaternion_from_euler(abs_roll, abs_pitch, abs_yaw)
+            absolute_trajectory.append(
+                (abs_x, abs_y, abs_z, qx, qy, qz, qw, gripper * 3)
+            )
 
-        pose_msg = PoseStamped()
-        pose_msg.header.stamp = self.get_clock().now().to_msg()
-        pose_msg.header.frame_id = self.base_frame
-        pose_msg.pose.position.x = abs_x
-        pose_msg.pose.position.y = abs_y
-        pose_msg.pose.position.z = abs_z
-        pose_msg.pose.orientation.x = qx
-        pose_msg.pose.orientation.y = qy
-        pose_msg.pose.orientation.z = qz
-        pose_msg.pose.orientation.w = qw
-        self.pose_pub.publish(pose_msg)
+        last_dx, last_dy, last_dz, last_droll, last_dpitch, last_dyaw, _ = (
+            delta_trajectory[-1]
+        )
+        abs_x, abs_y, abs_z, qx, qy, qz, qw, gripper = absolute_trajectory[-1]
+        abs_roll = ref["roll"] + last_droll
+        abs_pitch = ref["pitch"] + last_dpitch
+        abs_yaw = ref["yaw"] + last_dyaw
 
-        gripper_msg = Float64()
-        gripper_msg.data = gripper * 3
-        self.gripper_pub.publish(gripper_msg)
+        if not self.suppress_action:
+            # publish the target pose to ROS topics for the robot to execute
+            pose_msg = PoseStamped()
+            pose_msg.header.stamp = self.get_clock().now().to_msg()
+            pose_msg.header.frame_id = self.base_frame
+            pose_msg.pose.position.x = abs_x
+            pose_msg.pose.position.y = abs_y
+            pose_msg.pose.position.z = abs_z
+            pose_msg.pose.orientation.x = qx
+            pose_msg.pose.orientation.y = qy
+            pose_msg.pose.orientation.z = qz
+            pose_msg.pose.orientation.w = qw
+            self.pose_pub.publish(pose_msg)
 
-        self._publish_delta_marker(ref, dx, dy, dz)
+            # Visualise the delta action as an arrow
+            self._publish_delta_marker(ref, last_dx, last_dy, last_dz)
+
+        self._publish_trajectory_bundle(absolute_trajectory)
 
         self.socket.send_multipart(
             [
@@ -283,6 +549,7 @@ class LerobotRolloutNode(Node):
             "roll": roll,
             "pitch": pitch,
             "yaw": yaw,
+            "gripper": gripper_msg.data,
             "frame_id": pose_msg.header.frame_id,
         }
         meta = {
@@ -327,6 +594,51 @@ class LerobotRolloutNode(Node):
         # REP sockets must reply once per request, even on failure.
         self.get_logger().warn(f"ZMQ request not served: {message}")
         self.socket.send_multipart([json.dumps({"error": message}).encode("utf-8")])
+
+    def _publish_picked_trajectory(self):
+        if not self.picked_trajectory_waypoints:
+            return
+
+        if len(self.picked_trajectory_waypoints) != len(self.picked_trajectory_grippers):
+            self.get_logger().warn(
+                "Picked trajectory pose/gripper lengths differ; skipping publish"
+            )
+            return
+
+        self._publish_trajectory_bundle(
+            [
+                (*waypoint, gripper)
+                for waypoint, gripper in zip(
+                    self.picked_trajectory_waypoints, self.picked_trajectory_grippers
+                )
+            ]
+        )
+
+    def _publish_trajectory_bundle(self, trajectory_waypoints):
+        if not trajectory_waypoints:
+            return
+
+        msg = Path()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = self.base_frame
+        gripper_msg = Float64MultiArray()
+        poses = []
+
+        for x, y, z, qx, qy, qz, qw, gripper in trajectory_waypoints:
+            poses.append(
+                PoseStamped(
+                    header=msg.header,
+                    pose=Pose(
+                        position=Point(x=x, y=y, z=z),
+                        orientation=Quaternion(x=qx, y=qy, z=qz, w=qw),
+                    ),
+                )
+            )
+            gripper_msg.data.append(gripper)
+
+        msg.poses = poses
+        self.trajectory_pub.publish(msg)
+        self.gripper_trajectory_pub.publish(gripper_msg)
 
     def _publish_delta_marker(self, ref, dx, dy, dz):
         # Arrow from the current pose position pointing in the (dx, dy, dz)
