@@ -122,6 +122,8 @@ alias gs="git status"
 alias gd="git diff"
 alias gb="git branch"
 alias gca="git commit --amend"
+alias gco="git checkout"
+alias gcp="git cherry-pick"
 
 RPROMPT='%F{235}%D{%H:%M:%S}'$RPROMPT
 
@@ -130,3 +132,7 @@ bashcompinit
 eval "$(register-python-argcomplete3 ros2)"
 
 source /opt/ros/humble/setup.zsh
+
+if [ -f /workspaces/phantom_ops_ros2/install/setup.zsh ]; then
+    . /workspaces/phantom_ops_ros2/install/setup.zsh
+fi

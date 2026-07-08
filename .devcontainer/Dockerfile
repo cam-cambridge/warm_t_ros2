@@ -79,6 +79,12 @@ RUN apt-get update \
     ros-${ROS_DISTRO}-rosbag2-storage-mcap \
     ros-${ROS_DISTRO}-control-msgs \
     ros-${ROS_DISTRO}-realsense2-camera \
+    ros-${ROS_DISTRO}-cv-bridge \
+    ros-${ROS_DISTRO}-vision-opencv \
+    ros-${ROS_DISTRO}-image-transport \
+    ros-${ROS_DISTRO}-compressed-image-transport \
+    ros-${ROS_DISTRO}-image-common \
+    ros-${ROS_DISTRO}-diagnostic-updater \
     tightvncserver \
     xfce4 \
     xfce4-goodies \
@@ -89,6 +95,11 @@ RUN apt-get update \
     libeigen3-dev \
     libpoco-dev \
     python3-dev \
+    ffmpeg \
+    libavcodec-dev \
+    libavformat-dev \
+    libswscale-dev \
+    libx264-dev \
     # Clean up
     && apt-get autoremove -y \
     && apt-get clean -y \
@@ -114,7 +125,15 @@ RUN pip3 install --no-cache-dir \
     pyserial \
     pymodbus \
     mediapipe==0.10.14 \
-    websockets
+    websockets \
+    pybullet \
+    pupil-apriltags
+
+RUN pip uninstall -y \
+    opencv-python \
+    opencv-contrib-python \
+    opencv-python-headless \
+    opencv-contrib-python-headless
 
 RUN cd /tmp && \
     wget https://julialang-s3.julialang.org/bin/linux/x64/1.11/julia-1.11.0-linux-x86_64.tar.gz && \
@@ -165,13 +184,6 @@ RUN PYTHON_VERSION=$(python3 -c "import sys; print(f'{sys.version_info[0]}.{sys.
 
 ENV AMENT_CPPCHECK_ALLOW_SLOW_VERSIONS=1
 ENV USER=ros
-
-RUN echo 'alias gs="git status"; \
-    alias gd="git diff"; \
-    alias gb="git branch"; \
-    alias gca="git commit --amend"; \
-    alias gco="git checkout"; \
-    alias gcp="git cherry-pick";' >> /home/$USER/.bashrc
 
 # Install oh-my-zsh for the non-root user and set zsh as default shell
 RUN git clone https://github.com/ohmyzsh/ohmyzsh.git /home/$USERNAME/.oh-my-zsh \
