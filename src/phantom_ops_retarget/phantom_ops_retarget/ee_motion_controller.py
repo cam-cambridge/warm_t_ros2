@@ -5,7 +5,7 @@ import math
 import rclpy
 import tf2_geometry_msgs
 import tf2_ros
-from geometry_msgs.msg import Point, PointStamped, Pose, PoseStamped
+from geometry_msgs.msg import Point, PointStamped, Pose, PoseArray, PoseStamped
 from nav_msgs.msg import Path
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
@@ -14,6 +14,8 @@ from scipy.spatial.transform import Rotation
 from std_msgs.msg import Float64, Float64MultiArray, Header
 from std_srvs.srv import SetBool, Trigger
 from visualization_msgs.msg import Marker, MarkerArray
+
+from example_msgs.msg import PathFloat32
 
 
 def quaternion_angle(q1, q2) -> float:
@@ -127,15 +129,9 @@ class EEMotionController(Node):
         )
 
         self.target_trajectory_sub = self.create_subscription(
-            Path,
-            "/lerobot/target_trajectory",
+            PathFloat32,
+            "/lerobot/target_trajectory_bundle",
             self.target_trajectory_callback,
-            qos,
-        )
-        self.target_gripper_trajectory_sub = self.create_subscription(
-            Float64MultiArray,
-            "/lerobot/target_gripper_trajectory",
-            self.target_gripper_trajectory_callback,
             qos,
         )
         self.gripper_command_pub = self.create_publisher(
@@ -149,7 +145,6 @@ class EEMotionController(Node):
         self.prev_pose_for_speed = None
         self.prev_pose_time = None
         self.latest_target_trajectory = None
-        self.latest_target_gripper_trajectory = None
 
         self.current_pose_sub = self.create_subscription(
             PoseStamped,
@@ -290,17 +285,104 @@ class EEMotionController(Node):
         return int(round(dynamic_lookahead))
 
     def target_trajectory_callback(self, msg):
-        self.latest_target_trajectory = msg
+        if len(msg.path.poses) == 0:
+            return
 
-    def target_gripper_trajectory_callback(self, msg):
-        self.latest_target_gripper_trajectory = msg
+        if len(msg.values) != len(msg.path.poses):
+            self.get_logger().warn(
+                "Received trajectory bundle with mismatched pose/gripper lengths; skipping update"
+            )
+            return
+
+        if self.latest_target_trajectory is not None:
+            # find closest point in the old trajectory to the new trajectory's first point
+            first_point = msg.path.poses[0].pose
+            closest_idx = find_closest_path_index(
+                current_pose=first_point,
+                path=self.latest_target_trajectory.path,
+                position_weight=1.0,
+                orientation_weight=0.25,
+            )
+
+            # trim the old trajectory to only include points after the closest point
+            self.latest_target_trajectory.path.poses = (
+                self.latest_target_trajectory.path.poses[closest_idx:]
+            )
+            self.latest_target_trajectory.values = self.latest_target_trajectory.values[
+                closest_idx:
+            ]
+
+            # merge the new trajectory with the old trajectory
+            poses = []
+            gripper_values = []
+            for i in range(
+                max(
+                    len(self.latest_target_trajectory.path.poses),
+                    len(msg.path.poses),
+                )
+            ):
+                old_pose = (
+                    self.latest_target_trajectory.path.poses[i]
+                    if i < len(self.latest_target_trajectory.path.poses)
+                    else msg.path.poses[i]
+                )
+                new_pose = (
+                    msg.path.poses[i]
+                    if i < len(msg.path.poses)
+                    else self.latest_target_trajectory.path.poses[i]
+                )
+                merged_pose = PoseStamped()
+                merged_pose.header = Header()
+                merged_pose.header.stamp = msg.path.header.stamp
+                merged_pose.header.frame_id = msg.path.header.frame_id
+                merged_pose.pose.position.x = (
+                    old_pose.pose.position.x + new_pose.pose.position.x
+                ) / 2.0
+                merged_pose.pose.position.y = (
+                    old_pose.pose.position.y + new_pose.pose.position.y
+                ) / 2.0
+                merged_pose.pose.position.z = (
+                    old_pose.pose.position.z + new_pose.pose.position.z
+                ) / 2.0
+
+                # Merge quaternions by averaging and normalizing
+                old_q = old_pose.pose.orientation
+                new_q = new_pose.pose.orientation
+                merged_q_x = (old_q.x + new_q.x) / 2.0
+                merged_q_y = (old_q.y + new_q.y) / 2.0
+                merged_q_z = (old_q.z + new_q.z) / 2.0
+                merged_q_w = (old_q.w + new_q.w) / 2.0
+
+                # Normalize the quaternion
+                norm = math.sqrt(
+                    merged_q_x**2 + merged_q_y**2 + merged_q_z**2 + merged_q_w**2
+                )
+                merged_pose.pose.orientation.x = merged_q_x / norm
+                merged_pose.pose.orientation.y = merged_q_y / norm
+                merged_pose.pose.orientation.z = merged_q_z / norm
+                merged_pose.pose.orientation.w = merged_q_w / norm
+                poses.append(merged_pose)
+
+                old_gripper = (
+                    self.latest_target_trajectory.values[i]
+                    if i < len(self.latest_target_trajectory.values)
+                    else msg.values[i]
+                )
+                new_gripper = (
+                    msg.values[i]
+                    if i < len(msg.values)
+                    else self.latest_target_trajectory.values[i]
+                )
+                gripper_values.append(0.5 * (old_gripper + new_gripper))
+
+            self.latest_target_trajectory.path.header = msg.path.header
+            self.latest_target_trajectory.path.poses = poses
+            self.latest_target_trajectory.values = gripper_values
+        else:
+            self.latest_target_trajectory = msg
 
     def control_loop(self):
-        if (
-            self.current_pose is None
-            or self.latest_target_trajectory is None
-            or self.latest_target_gripper_trajectory is None
-        ):
+        if self.current_pose is None or self.latest_target_trajectory is None:
             return
 
         # Check if pose and trajectory are not too stale
@@ -309,7 +391,7 @@ class EEMotionController(Node):
             now - Time.from_msg(self.current_pose.header.stamp)
         ).nanoseconds / 1e9
         trajectory_age = (
-            now - Time.from_msg(self.latest_target_trajectory.header.stamp)
+            now - Time.from_msg(self.latest_target_trajectory.path.header.stamp)
         ).nanoseconds / 1e9
         max_age = 6.0  # seconds
 
@@ -320,7 +402,7 @@ class EEMotionController(Node):
             )
             return
 
-        target_path = self.latest_target_trajectory
+        target_path = self.latest_target_trajectory.path
         current_pose = self.current_pose.pose
         closest_idx = find_closest_path_index(
             current_pose,
@@ -344,14 +426,15 @@ class EEMotionController(Node):
 
         target_idx = min(closest_idx + lookahead_points, below_table_idx)
 
-        if target_idx >= len(self.latest_target_gripper_trajectory.data):
+        waypoint = target_path.poses[target_idx].pose
+
+        if len(self.latest_target_trajectory.values) != len(target_path.poses):
             self.get_logger().warn(
-                "Gripper trajectory is shorter than the pose trajectory; skipping gripper publish"
+                "Stored trajectory bundle has mismatched pose/gripper lengths; skipping control iteration"
             )
             return
 
-        waypoint = target_path.poses[target_idx].pose
-        gripper_command = self.latest_target_gripper_trajectory.data[closest_idx]
+        gripper_command = float(self.latest_target_trajectory.values[closest_idx])
 
         # msg is in robot/world frame
         px = waypoint.position.x

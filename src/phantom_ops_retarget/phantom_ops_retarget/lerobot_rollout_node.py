@@ -13,9 +13,11 @@ from nav_msgs.msg import Path
 from rclpy.node import Node
 from scipy.spatial.transform import Rotation, Slerp
 from sensor_msgs.msg import CompressedImage
-from std_msgs.msg import Float64, Float64MultiArray, Header
+from std_msgs.msg import Float64, Header
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
+
+from example_msgs.msg import PathFloat32
 
 
 class LerobotRolloutNode(Node):
@@ -43,8 +45,11 @@ class LerobotRolloutNode(Node):
         # Actions are deltas applied to the last observation pose. The result
         # is published as an absolute target pose and matching gripper path.
         self.pose_pub = self.create_publisher(PoseStamped, "/lerobot/target_pose", 10)
-        self.gripper_trajectory_pub = self.create_publisher(
-            Float64MultiArray, "/lerobot/target_gripper_trajectory", 10
+        self.trajectory_bundle_pub = self.create_publisher(
+            PathFloat32, "/lerobot/target_trajectory_bundle", 10
+        )
+        self.trajectory_vis_pub = self.create_publisher(
+            Path, "/lerobot/target_trajectory_vis", 10
         )
         # Visualises the delta translation as an arrow from the current pose.
         self.marker_pub = self.create_publisher(Marker, "/lerobot/action_marker", 10)
@@ -91,10 +96,6 @@ class LerobotRolloutNode(Node):
             10,
         )
         self.gripper_buffer = deque(maxlen=100)
-
-        self.trajectory_pub = self.create_publisher(
-            Path, "/lerobot/target_trajectory", 10
-        )
 
         # Absolute (x, y, z, roll, pitch, yaw) + frame of the pose returned by
         # the most recent observation; used as the reference for delta actions.
@@ -440,7 +441,9 @@ class LerobotRolloutNode(Node):
                 # print(action_vector)
 
         if self.last_state is None:
-            self._reply_error("no observation returned yet; cannot apply a delta action")
+            self._reply_error(
+                "no observation returned yet; cannot apply a delta action"
+            )
             return
 
         absolute_trajectory = []
@@ -599,7 +602,9 @@ class LerobotRolloutNode(Node):
         if not self.picked_trajectory_waypoints:
             return
 
-        if len(self.picked_trajectory_waypoints) != len(self.picked_trajectory_grippers):
+        if len(self.picked_trajectory_waypoints) != len(
+            self.picked_trajectory_grippers
+        ):
             self.get_logger().warn(
                 "Picked trajectory pose/gripper lengths differ; skipping publish"
             )
@@ -618,27 +623,31 @@ class LerobotRolloutNode(Node):
         if not trajectory_waypoints:
             return
 
-        msg = Path()
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = self.base_frame
-        gripper_msg = Float64MultiArray()
+        path_msg = Path()
+        path_msg.header.stamp = self.get_clock().now().to_msg()
+        path_msg.header.frame_id = self.base_frame
         poses = []
+        gripper_values = []
 
         for x, y, z, qx, qy, qz, qw, gripper in trajectory_waypoints:
             poses.append(
                 PoseStamped(
-                    header=msg.header,
+                    header=path_msg.header,
                     pose=Pose(
                         position=Point(x=x, y=y, z=z),
                         orientation=Quaternion(x=qx, y=qy, z=qz, w=qw),
                     ),
                 )
             )
-            gripper_msg.data.append(gripper)
+            gripper_values.append(float(gripper))
 
-        msg.poses = poses
-        self.trajectory_pub.publish(msg)
-        self.gripper_trajectory_pub.publish(gripper_msg)
+        path_msg.poses = poses
+
+        bundle_msg = PathFloat32()
+        bundle_msg.path = path_msg
+        bundle_msg.values = gripper_values
+        self.trajectory_vis_pub.publish(path_msg)
+        self.trajectory_bundle_pub.publish(bundle_msg)
 
     def _publish_delta_marker(self, ref, dx, dy, dz):
         # Arrow from the current pose position pointing in the (dx, dy, dz)
