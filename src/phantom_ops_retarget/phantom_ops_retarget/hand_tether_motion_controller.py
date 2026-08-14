@@ -169,10 +169,14 @@ class HandTetherMotionController(Node):
 
     def _publish_robot_tether_points(self):
         radius = self.ee_tether_radius
+        num_tether_points = 4
         offsets = [
-            (radius, 0.0, 0.0),
-            (-radius * 0.5, radius * math.sqrt(3.0) * 0.5, 0.0),
-            (-radius * 0.5, -radius * math.sqrt(3.0) * 0.5, 0.0),
+            (
+                radius * math.cos(-i * (2.0 * math.pi / num_tether_points)),
+                radius * math.sin(-i * (2.0 * math.pi / num_tether_points)),
+                0.0,
+            )
+            for i in range(num_tether_points)
         ]
 
         marker_array = MarkerArray()
@@ -183,6 +187,7 @@ class HandTetherMotionController(Node):
             (0.0, 1.0, 0.0),  # green
             (0.0, 0.0, 1.0),  # blue
             (1.0, 0.0, 0.0),  # red
+            (1.0, 1.0, 0.0),  # yellow
         ]
         for i, (dx, dy, dz) in enumerate(offsets):
             marker = Marker()
@@ -228,9 +233,11 @@ class HandTetherMotionController(Node):
             )
             return
 
+        scale_factor = 1.4
+
         # Re-base points so right hip is the origin in the hip frame.
-        right_hip_x = landmark_poses[self.RIGHT_HIP_INDEX].position.x
-        right_hip_y = landmark_poses[self.RIGHT_HIP_INDEX].position.y
+        right_hip_x = landmark_poses[self.RIGHT_HIP_INDEX].position.x * scale_factor
+        right_hip_y = landmark_poses[self.RIGHT_HIP_INDEX].position.y * scale_factor
         right_hip_z = landmark_poses[self.RIGHT_HIP_INDEX].position.z
         hand_points = []
         for idx in required:
@@ -240,9 +247,9 @@ class HandTetherMotionController(Node):
             hand_point.header.frame_id = self.target_frame
 
             hand_point.point = landmark_poses[idx].position
-            hand_point.point.x -= right_hip_x
-            hand_point.point.y -= right_hip_y
-            hand_point.point.z -= right_hip_z
+            hand_point.point.x = hand_point.point.x * scale_factor - right_hip_x
+            hand_point.point.y = hand_point.point.y * scale_factor - right_hip_y
+            hand_point.point.z = hand_point.point.z - right_hip_z - 0.2
             hand_points.append(hand_point)
 
         # Resample tether points from hand points onto a horizontal plane
@@ -251,9 +258,10 @@ class HandTetherMotionController(Node):
             sum(point.point.z for point in hand_points) / len(hand_points)
         )
         tether_points = []
-        for i, hand_point in enumerate(hand_points):
+        num_hand_points = 4
+        for i in range(num_hand_points):
             tether_point = PointStamped()
-            tether_point.header = hand_point.header
+            tether_point.header = hand_points[0].header
 
             index_to_pinky_vector = np.array(
                 [
@@ -267,14 +275,14 @@ class HandTetherMotionController(Node):
             )
 
             center_of_hand = [
-                sum([p.point.x for p in hand_points]) / 3.0,
-                sum([p.point.y for p in hand_points]) / 3.0,
+                sum([p.point.x for p in hand_points]) / len(hand_points),
+                sum([p.point.y for p in hand_points]) / len(hand_points),
                 plane_z,
             ]
 
             angle = (
-                -i * (2.0 * math.pi / 3.0) + 90.0 / 180.0 * math.pi
-            )  # offset by -45 degrees for better alignment
+                i * (2.0 * math.pi / num_hand_points) + 90.0 / 180.0 * math.pi
+            )  # offset by 90 degrees for better alignment
             radius = self.ee_tether_radius
             rotated_vector = [
                 index_to_pinky_vector[0] * math.cos(angle)
@@ -300,6 +308,7 @@ class HandTetherMotionController(Node):
             (0.0, 1.0, 0.0),  # green
             (0.0, 0.0, 1.0),  # blue
             (1.0, 0.0, 0.0),  # red
+            (1.0, 1.0, 0.0),  # yellow
         ]
 
         try:
