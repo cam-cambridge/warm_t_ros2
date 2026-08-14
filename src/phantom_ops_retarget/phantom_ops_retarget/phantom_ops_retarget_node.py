@@ -97,6 +97,24 @@ class PhantomOpsRetarget(Node):
     def __init__(self):
         super().__init__("phantom_ops_retarget")
         qos = QoSProfile(depth=10)
+        self.namespace_left = self.declare_parameter("namespace_left", "robot1").value
+        self.namespace_right = self.declare_parameter("namespace_right", "robot2").value
+        self.link_names_left = [
+            link_name
+            for link_name in self.declare_parameter("link_names_left", [""]).value
+            if link_name
+        ]
+        self.link_names_right = [
+            link_name
+            for link_name in self.declare_parameter("link_names_right", [""]).value
+            if link_name
+        ]
+        self.end_effector_frame_left = self.declare_parameter(
+            "end_effector_frame_left", ""
+        ).value
+        self.end_effector_frame_right = self.declare_parameter(
+            "end_effector_frame_right", ""
+        ).value
         # subscribes to PoseArray published by example_pubsub broadcaster
         self.sub = self.create_subscription(
             PoseArray, "landmark_array", self._cb_landmarks, qos
@@ -116,8 +134,11 @@ class PhantomOpsRetarget(Node):
 
         qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
         qos.reliability = ReliabilityPolicy.RELIABLE
+        robot_description_topic = self.declare_parameter(
+            "robot_description_topic", "robot1/robot_description"
+        ).value
         self.urdf_sub = self.create_subscription(
-            String, "robot1/robot_description", self.urdf_callback, qos
+            String, robot_description_topic, self.urdf_callback, qos
         )
 
         self.tf_buffer = Buffer()
@@ -129,13 +150,13 @@ class PhantomOpsRetarget(Node):
         self.teleop_gate = False
 
         qos = QoSProfile(depth=10)
-        self.robot1_arm_tether_target_pub = self.create_publisher(
-            MarkerArray, "robot1/tether_points", qos
-        )
-
-        self.robot2_arm_tether_target_pub = self.create_publisher(
-            MarkerArray, "robot2/tether_points", qos
-        )
+        self.robot_tether_target_pubs = {}
+        for namespace in sorted({self.namespace_left, self.namespace_right}):
+            self.robot_tether_target_pubs[namespace] = self.create_publisher(
+                MarkerArray,
+                f"{namespace}/tether_points",
+                qos,
+            )
 
         self.hip_to_shoulder_interpolation_ratio = (
             self.declare_parameter("hip_to_shoulder_interpolation_ratio", 0.5)
@@ -153,6 +174,19 @@ class PhantomOpsRetarget(Node):
             self.declare_parameter("eef_only_mode", False)
             .get_parameter_value()
             .bool_value
+        )
+
+    def _get_side_config(self, side: str):
+        if side == "left":
+            return (
+                self.namespace_left,
+                self.link_names_left,
+                self.end_effector_frame_left,
+            )
+        return (
+            self.namespace_right,
+            self.link_names_right,
+            self.end_effector_frame_right,
         )
 
     def teleop_gate_callback(self, request, response):
@@ -176,27 +210,59 @@ class PhantomOpsRetarget(Node):
         link_names = [link.name for link in self.urdf.links]
         if any("fr3" in link_name for link_name in link_names):
             self.get_logger().info("URDF contains 'fr3', proceeding with retargeting.")
-            key_links = [f"fr3_link{link_number}" for link_number in range(9)]
-            self.end_effector_frame = "fr3_hand_tcp"
+            default_link_names = [f"fr3_link{link_number}" for link_number in range(9)]
+            if not self.link_names_left:
+                self.link_names_left = default_link_names
+            if not self.link_names_right:
+                self.link_names_right = default_link_names
+            if not self.end_effector_frame_left:
+                self.end_effector_frame_left = "fr3_hand_tcp"
+            if not self.end_effector_frame_right:
+                self.end_effector_frame_right = "fr3_hand_tcp"
             if any("robotiq" in link_name for link_name in link_names):
                 self.get_logger().info(
                     "URDF contains 'robotiq', using gripper end effector frame."
                 )
-                self.end_effector_frame = "robotiq_140_robotiq_arg2f_base_link"
+                if not self.end_effector_frame_left:
+                    self.end_effector_frame_left = "robotiq_140_robotiq_arg2f_base_link"
+                if not self.end_effector_frame_right:
+                    self.end_effector_frame_right = (
+                        "robotiq_140_robotiq_arg2f_base_link"
+                    )
+        elif any("l_gripperA" in link_name for link_name in link_names):
+            self.get_logger().info(
+                "URDF contains 'l_gripperA', guessing this is sciurus"
+            )
+            default_left_link_names = (
+                ["body_link"]
+                + [f"l_link{i}" for i in range(1, 8)]
+                + ["l_gripperB_link"]
+            )
+            default_right_link_names = (
+                ["body_link"]
+                + [f"r_link{i}" for i in range(1, 8)]
+                + ["r_gripperB_link"]
+            )
+            if not self.link_names_left:
+                self.link_names_left = default_left_link_names
+            if not self.link_names_right:
+                self.link_names_right = default_right_link_names
+            if not self.end_effector_frame_left:
+                self.end_effector_frame_left = "l_gripperA_link"
+            if not self.end_effector_frame_right:
+                self.end_effector_frame_right = "r_gripperA_link"
         else:
             self.get_logger().error(
                 "URDF does not contain expected link names; retargeting does not work."
             )
             return
 
-        self.link_names = key_links
-
-    def robot_arm_length(self, robot_name="robot1"):
+    def robot_arm_length(self, side="left"):
+        namespace, link_names, _ = self._get_side_config(side)
         if (
             not hasattr(self, "urdf")
             or len(self.urdf.links) == 0
-            or not hasattr(self, "link_names")
-            or len(self.link_names) == 0
+            or len(link_names) == 0
         ):
             self.get_logger().warn(
                 "URDF not yet received; cannot calculate robot arm length.",
@@ -205,12 +271,12 @@ class PhantomOpsRetarget(Node):
             return None
 
         if hasattr(self, "_robot_arm_length") and self._robot_arm_length is not None:
-            if robot_name in self._robot_arm_length.keys():
-                return self._robot_arm_length[robot_name]
+            if side in self._robot_arm_length.keys():
+                return self._robot_arm_length[side]
         else:
             self._robot_arm_length = {}
 
-        poses = self.get_robot_link_poses(name_space=robot_name)
+        poses = self.get_robot_link_poses(side=side)
         if poses is None or len(poses) == 0:
             self.get_logger().warn(
                 "Link poses not available; cannot calculate robot arm length.",
@@ -224,12 +290,12 @@ class PhantomOpsRetarget(Node):
         print("post np array", poses)
 
         distances = np.linalg.norm(poses[1:] - poses[:-1], axis=1)
-        self._robot_arm_length[robot_name] = np.sum(distances)
+        self._robot_arm_length[side] = np.sum(distances)
         self.get_logger().info(
-            f"Calculated robot arm ({robot_name}) length: {self._robot_arm_length[robot_name]} meters"
+            f"Calculated robot arm ({side}) length: {self._robot_arm_length[side]} meters"
         )
 
-        return self._robot_arm_length[robot_name]
+        return self._robot_arm_length[side]
 
     def _publish_pos(self, poses, header, side: str):
         frame_id = f"{side}_arm/base_link"
@@ -322,9 +388,9 @@ class PhantomOpsRetarget(Node):
         arm_length = arm_cumulative_length[-1]
 
         # calculate scale factor to match robot length
-        robot_name = "robot1" if side == "left" else "robot2"
+        robot_name, _, _ = self._get_side_config(side)
         arm_length_scale_factor = (
-            (self.robot_arm_length(robot_name) / arm_length) if arm_length > 0 else 1.0
+            (self.robot_arm_length(side) / arm_length) if arm_length > 0 else 1.0
         )
         self.get_logger().debug(
             f"{side.capitalize()} arm length: {arm_length} meters, scale factor: {arm_length_scale_factor}"
@@ -405,11 +471,10 @@ class PhantomOpsRetarget(Node):
 
         return tether_points, segment_indices
 
-    def get_robot_link_poses(
-        self, name_space="robot1", source_frame="world", timeout_sec=1
-    ):
+    def get_robot_link_poses(self, side="left", source_frame="world", timeout_sec=1):
+        name_space, link_names, _ = self._get_side_config(side)
         link_poses = []
-        for link_name in self.link_names:
+        for link_name in link_names:
             try:
                 transform = self.tf_buffer.lookup_transform(
                     source_frame,
@@ -437,9 +502,10 @@ class PhantomOpsRetarget(Node):
 
         return link_poses
 
-    def sample_tether_points_along_robot(self, n_points=10, name_space="robot1"):
+    def sample_tether_points_along_robot(self, n_points=10, side="left"):
         # get current transforms of each robot link using tf
-        link_poses = self.get_robot_link_poses(name_space)
+        name_space, link_names, _ = self._get_side_config(side)
+        link_poses = self.get_robot_link_poses(side)
 
         if len(link_poses) == 0:
             self.get_logger().warn(
@@ -455,7 +521,7 @@ class PhantomOpsRetarget(Node):
         target_points = []
         segment_names = []
         for segment_index, tether_point in zip(segment_indices, tether_points):
-            link_name = self.link_names[segment_index]
+            link_name = link_names[segment_index]
 
             # transform target point from world frame into segment local frame
             transform = self.tf_buffer.lookup_transform(
@@ -526,8 +592,17 @@ class PhantomOpsRetarget(Node):
         return hand_tether_points
 
     def visualise_tether_points(
-        self, msg: PoseArray, tether_points, side: str, frame_ids=[]
+        self,
+        msg: PoseArray,
+        tether_points,
+        side: str,
+        frame_ids=None,
+        publish_namespace=None,
+        marker_namespace=None,
+        marker_type=None,
     ):
+        if frame_ids is None:
+            frame_ids = []
         default_frame_id = f"{side}_arm/base_link"
         ma = MarkerArray()
         for i, point in enumerate(tether_points):
@@ -539,7 +614,10 @@ class PhantomOpsRetarget(Node):
                 if len(frame_ids) != len(tether_points)
                 else frame_ids[i]
             )
-            m.type = Marker.SPHERE if "robot" not in side else Marker.CUBE
+            if marker_type is not None:
+                m.type = marker_type
+            else:
+                m.type = Marker.SPHERE if "robot" not in side else Marker.CUBE
             m.action = Marker.ADD
             m.scale.x = 0.04
             m.scale.y = 0.04
@@ -553,25 +631,31 @@ class PhantomOpsRetarget(Node):
                 m.color.r = 0.0
                 m.color.g = 0.5
                 m.color.b = 1.0
-            m.ns = f"{side}_arm_tether_points"
+            m.ns = marker_namespace or f"{side}_arm_tether_points"
             m.id = i
             m.pose.position.x = point[0]
             m.pose.position.y = point[1]
             m.pose.position.z = point[2]
             ma.markers.append(m)
 
-        if side == "robot1":
-            self.robot1_arm_tether_target_pub.publish(ma)
-        elif side == "robot2":
-            self.robot2_arm_tether_target_pub.publish(ma)
+        if publish_namespace:
+            publisher = self.robot_tether_target_pubs.get(publish_namespace)
+            if publisher is not None:
+                publisher.publish(ma)
+            else:
+                self.get_logger().warn(
+                    f"No marker publisher configured for namespace '{publish_namespace}'.",
+                    throttle_duration_sec=1,
+                )
         else:
             self.marker_pub.publish(ma)
 
     def _cb_landmarks(self, msg: PoseArray):
         n_tether_points = 10
         tether_data = {"left": {}, "right": {}}
-        for robot_name, side in zip(["robot1", "robot2"], ["left", "right"]):
-            if self.robot_arm_length(robot_name) is None:
+        for side in ["left", "right"]:
+            robot_name, _, end_effector_frame = self._get_side_config(side)
+            if self.robot_arm_length(side) is None:
                 self.get_logger().warn(
                     f"Robot arm length for {robot_name} not yet known; cannot retarget {side} arm.",
                     throttle_duration_sec=1,
@@ -597,7 +681,7 @@ class PhantomOpsRetarget(Node):
             # calculate corresponding target points on the robot arm
             # has to be joint relative for the VM controller
             target_points, segment_names = self.sample_tether_points_along_robot(
-                n_tether_points, name_space=robot_name
+                n_tether_points, side=side
             )
 
             if len(target_points) != 0:
@@ -605,13 +689,16 @@ class PhantomOpsRetarget(Node):
                 eef_tether_point_to_eef_center_distance = (
                     self.eef_tether_point_lever_distance
                 )
-                eef_frame_y_vector = np.array([-1.0, 0.0, 0.0])
+                eef_frame_y_vector = np.array([-1.0, 1.0, 0.0])
+                eef_frame_y_vector = eef_frame_y_vector / np.linalg.norm(
+                    eef_frame_y_vector
+                )
                 eef_tether_points = [
                     eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
                     -eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
                 ]
                 target_points.extend(eef_tether_points)
-                segment_names.extend([self.end_effector_frame] * len(eef_tether_points))
+                segment_names.extend([end_effector_frame] * len(eef_tether_points))
 
                 if self.eef_only_mode:
                     target_points = target_points[-3:]
@@ -624,8 +711,11 @@ class PhantomOpsRetarget(Node):
                 self.visualise_tether_points(
                     msg,
                     target_points,
-                    f"{robot_name}",
+                    side,
                     frame_ids=[f"{robot_name}/{segment}" for segment in segment_names],
+                    publish_namespace=robot_name,
+                    marker_namespace=f"{robot_name}_{side}_arm_tether_points",
+                    marker_type=Marker.CUBE,
                 )
 
             # publish right tether pos to /target_from_ros which is picked up by the VM controller
