@@ -5,6 +5,7 @@ import random
 from collections import deque
 from pathlib import Path as FilePath
 
+import cv2
 import numpy as np
 import rclpy
 import zmq
@@ -27,6 +28,7 @@ class LerobotRolloutNode(Node):
         self.declare_parameter("robot_name", "robot2")
         self.declare_parameter("lerobot_dataset_path", "")
         self.declare_parameter("picked_pose_reached_tolerance", 0.02)
+        self.declare_parameter("action_mode", "delta_chain")
         self.robot_name = (
             self.get_parameter("robot_name").get_parameter_value().string_value
         )
@@ -70,13 +72,13 @@ class LerobotRolloutNode(Node):
         self.image_buffer_d415 = deque(maxlen=100)
         self.image_sub_d405 = self.create_subscription(
             CompressedImage,
-            "/D405/camera_d405/color/image_raw/compressed",
+            "/in_hand_camera/image_raw/compressed",
             self.image_callback_d405,
             10,
         )
         self.image_sub_d415 = self.create_subscription(
             CompressedImage,
-            "/D415/camera_d415/color/image_raw/compressed",
+            "/third_person_camera/image_raw/compressed",
             self.image_callback_d415,
             10,
         )
@@ -215,6 +217,22 @@ class LerobotRolloutNode(Node):
     @staticmethod
     def _stamp_to_sec(header) -> float:
         return header.stamp.sec + header.stamp.nanosec * 1e-9
+
+    @staticmethod
+    def _resize_compressed_image(image_bytes, rotate_180=False, size=(224, 224)):
+        image_array = np.frombuffer(image_bytes, dtype=np.uint8)
+        image = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
+        if image is None:
+            return bytes(image_bytes)
+
+        if rotate_180:
+            image = cv2.rotate(image, cv2.ROTATE_180)
+
+        resized = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        ok, encoded = cv2.imencode(".jpg", resized)
+        if not ok:
+            return bytes(image_bytes)
+        return encoded.tobytes()
 
     @staticmethod
     def _find_closest(buffer, target, idx):
@@ -386,7 +404,7 @@ class LerobotRolloutNode(Node):
 
     def handle_request(self, request: str):
         # Requests are JSON: {"type": "observation"} or
-        # {"type": "action", "action": [x, y, z, roll, pitch, yaw, gripper]}.
+        # {"type": "action", "action": [...], "action_mode": "delta_chain|relative|absolute"}.
         self.get_logger().debug(f"Received request: {request}")
         try:
             payload = json.loads(request)
@@ -400,7 +418,29 @@ class LerobotRolloutNode(Node):
 
     def _handle_action(self, payload: dict):
         action = payload.get("action")
-        delta_trajectory = []
+        mode_raw = self.get_parameter("action_mode").get_parameter_value().string_value
+        if isinstance(mode_raw, str):
+            mode_key = mode_raw.strip().lower()
+        else:
+            mode_key = "delta_chain"
+
+        mode_aliases = {
+            "delta_chain": "delta_chain",
+            "delta": "delta_chain",
+            "cumulative_delta": "delta_chain",
+            "relative": "relative",
+            "ref": "relative",
+            "absolute": "absolute",
+            "abs": "absolute",
+        }
+        action_mode = mode_aliases.get(mode_key)
+        if action_mode is None:
+            self._reply_error(
+                "action_mode must be one of: delta_chain (or delta), relative, absolute"
+            )
+            return
+
+        action_trajectory = []
         if isinstance(action, (list, tuple)):
             if len(action) != 7:
                 self._reply_error(
@@ -410,14 +450,12 @@ class LerobotRolloutNode(Node):
                 return
             try:
                 values = [float(v) for v in action]
-                delta_trajectory.append(values)
+                action_trajectory.append(values)
             except (TypeError, ValueError):
                 self._reply_error("action vector must contain numbers")
                 return
             if self.last_state is None:
-                self._reply_error(
-                    "no observation returned yet; cannot apply a delta action"
-                )
+                self._reply_error("no observation returned yet; cannot apply action")
                 return
         elif isinstance(action, dict):
             timesteps = set()
@@ -428,47 +466,82 @@ class LerobotRolloutNode(Node):
             max_timesteps = max(timesteps)
 
             for i in range(max_timesteps + 1):
-                action_vector = [
-                    action.get(f"eef.t{i}.x.pos", 0.0),
-                    action.get(f"eef.t{i}.y.pos", 0.0),
-                    action.get(f"eef.t{i}.z.pos", 0.0),
-                    action.get(f"eef.t{i}.roll.pos", 0.0),
-                    action.get(f"eef.t{i}.pitch.pos", 0.0),
-                    action.get(f"eef.t{i}.yaw.pos", 0.0),
-                    action.get(f"gripper.t{i}.pos", 0.0),
-                ]
-                delta_trajectory.append(action_vector)
+                try:
+                    action_vector = [
+                        float(action.get(f"eef.t{i}.x.pos", 0.0)),
+                        float(action.get(f"eef.t{i}.y.pos", 0.0)),
+                        float(action.get(f"eef.t{i}.z.pos", 0.0)),
+                        float(action.get(f"eef.t{i}.roll.pos", 0.0)),
+                        float(action.get(f"eef.t{i}.pitch.pos", 0.0)),
+                        float(action.get(f"eef.t{i}.yaw.pos", 0.0)),
+                        float(action.get(f"gripper.t{i}.pos", 0.0)),
+                    ]
+                    action_trajectory.append(action_vector)
+                except (TypeError, ValueError):
+                    self._reply_error("action trajectory contains non-numeric values")
+                    return
                 # print(action_vector)
-
-        if self.last_state is None:
+        else:
             self._reply_error(
-                "no observation returned yet; cannot apply a delta action"
+                "action must be either a 7-element list/tuple or a timestep dictionary"
             )
             return
 
+        if self.last_state is None:
+            self._reply_error("no observation returned yet; cannot apply action")
+            return
+
+        if not action_trajectory:
+            self._reply_error("action trajectory is empty")
+            return
+
+        action_array = np.asarray(action_trajectory, dtype=float)
+        if action_mode == "delta_chain":
+            # Cumulative integration for pose channels only. Gripper remains
+            # absolute and is read from raw action_trajectory below.
+            processed_array = np.cumsum(action_array[:, :6], axis=0)
+        elif action_mode == "relative":
+            processed_array = action_array[:, :6]
+        else:  # absolute
+            processed_array = action_array[:, :6]
+
         absolute_trajectory = []
         ref = self.last_state
-        for i, values in enumerate(np.cumsum(delta_trajectory, axis=0)):
-            dx, dy, dz, droll, dpitch, dyaw, gripper = values
-            gripper = delta_trajectory[i][6]  # use the non-cumulative gripper command
-            abs_x = ref["x"] + dx
-            abs_y = ref["y"] + dy
-            abs_z = ref["z"] + dz
-            abs_roll = ref["roll"] + droll
-            abs_pitch = ref["pitch"] + dpitch
-            abs_yaw = ref["yaw"] + dyaw
-            qx, qy, qz, qw = self._quaternion_from_euler(abs_roll, abs_pitch, abs_yaw)
-            absolute_trajectory.append(
-                (abs_x, abs_y, abs_z, qx, qy, qz, qw, gripper * 3)
+        for i, values in enumerate(processed_array):
+            x_or_dx, y_or_dy, z_or_dz, roll_or_droll, pitch_or_dpitch, yaw_or_dyaw = (
+                values
             )
+            # Gripper is always absolute: never cumulative or offset from ref.
+            gripper = action_trajectory[i][6]
+            # self.get_logger().info("gripper commands: %s", gripper)
+            if action_mode == "absolute":
+                abs_x = x_or_dx
+                abs_y = y_or_dy
+                abs_z = z_or_dz
+                abs_roll = roll_or_droll
+                abs_pitch = pitch_or_dpitch
+                abs_yaw = yaw_or_dyaw
+            else:
+                abs_x = ref["x"] + x_or_dx
+                abs_y = ref["y"] + y_or_dy
+                abs_z = ref["z"] + z_or_dz
+                abs_roll = ref["roll"] + roll_or_droll
+                abs_pitch = ref["pitch"] + pitch_or_dpitch
+                abs_yaw = ref["yaw"] + yaw_or_dyaw
 
-        last_dx, last_dy, last_dz, last_droll, last_dpitch, last_dyaw, _ = (
-            delta_trajectory[-1]
-        )
+            qx, qy, qz, qw = self._quaternion_from_euler(abs_roll, abs_pitch, abs_yaw)
+            absolute_trajectory.append((abs_x, abs_y, abs_z, qx, qy, qz, qw, gripper))
+
+        last_dx, last_dy, last_dz, _, _, _, _ = action_trajectory[-1]
         abs_x, abs_y, abs_z, qx, qy, qz, qw, gripper = absolute_trajectory[-1]
-        abs_roll = ref["roll"] + last_droll
-        abs_pitch = ref["pitch"] + last_dpitch
-        abs_yaw = ref["yaw"] + last_dyaw
+        if action_mode == "absolute":
+            abs_roll = action_trajectory[-1][3]
+            abs_pitch = action_trajectory[-1][4]
+            abs_yaw = action_trajectory[-1][5]
+        else:
+            abs_roll = ref["roll"] + processed_array[-1][3]
+            abs_pitch = ref["pitch"] + processed_array[-1][4]
+            abs_yaw = ref["yaw"] + processed_array[-1][5]
 
         if not self.suppress_action:
             # publish the target pose to ROS topics for the robot to execute
@@ -584,12 +657,15 @@ class LerobotRolloutNode(Node):
             },
         }
 
+        d405_image_resized = self._resize_compressed_image(self.latest_image_d405.data)
+        d415_image_resized = self._resize_compressed_image(d415_msg.data)
+
         # Multipart reply: [metadata json, D405 jpeg bytes, D415 jpeg bytes].
         self.socket.send_multipart(
             [
                 json.dumps(meta).encode("utf-8"),
-                bytes(self.latest_image_d405.data),
-                bytes(d415_msg.data),
+                d405_image_resized,
+                d415_image_resized,
             ]
         )
 
