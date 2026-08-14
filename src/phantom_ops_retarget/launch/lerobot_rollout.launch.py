@@ -5,13 +5,16 @@ from pathlib import Path
 from ament_index_python import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
-from launch.substitutions import LaunchConfiguration
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
 def generate_launch_description():
     bag_path = LaunchConfiguration("bag")
     lerobot_dataset_path = LaunchConfiguration("lerobot_dataset_path")
+    action_mode = LaunchConfiguration("action_mode")
+    controller_type = LaunchConfiguration("controller_type")
 
     declare_bag = DeclareLaunchArgument(
         "bag",
@@ -28,6 +31,21 @@ def generate_launch_description():
         ),
     )
 
+    declare_action_mode = DeclareLaunchArgument(
+        "action_mode",
+        default_value="delta_chain",
+        description=(
+            "Action processing mode for lerobot_rollout_node: "
+            "delta_chain, relative, or absolute"
+        ),
+    )
+
+    declare_controller_type = DeclareLaunchArgument(
+        "controller_type",
+        default_value="ee_motion",
+        description=("Controller to run: ee_motion or moveit"),
+    )
+
     web_server_node = Node(
         package="example_pubsub",
         executable="broadcaster",
@@ -40,7 +58,12 @@ def generate_launch_description():
         executable="lerobot_rollout_node",
         name="lerobot_rollout_node",
         output="screen",
-        parameters=[{"lerobot_dataset_path": lerobot_dataset_path}],
+        parameters=[
+            {
+                "lerobot_dataset_path": lerobot_dataset_path,
+                "action_mode": action_mode,
+            }
+        ],
     )
 
     ee_motion_controller_node = Node(
@@ -48,9 +71,25 @@ def generate_launch_description():
         executable="ee_motion_controller",
         name="ee_motion_controller",
         output="screen",
+        condition=IfCondition(
+            PythonExpression(["'", controller_type, "' == 'ee_motion'"])
+        ),
         remappings=[
             ("right_arm/tether_points", "/vmc2/arm/tether_points"),
             ("robot2/tether_points", "/vmc2/robot/tether_points"),
+            ("/lerobot/gripper_command", "/hand/finger_distance"),
+        ],
+    )
+
+    moveit_ee_controller_node = Node(
+        package="phantom_ops_retarget",
+        executable="moveit_ee_controller",
+        name="moveit_ee_controller",
+        output="screen",
+        condition=IfCondition(
+            PythonExpression(["'", controller_type, "' == 'moveit'"])
+        ),
+        remappings=[
             ("/lerobot/gripper_command", "/hand/finger_distance"),
         ],
     )
@@ -164,13 +203,10 @@ def generate_launch_description():
             "mcap",
             "--loop",
             "--clock",
+            "--rate=0.1",
             "--topics",
-            "/D415/camera_d415/color/camera_info",
-            "/D415/camera_d415/color/image_raw/compressed",
-            "/D415/camera_d415/color/metadata",
-            "/D405/camera_d405/color/metadata",
-            "/D405/camera_d405/color/camera_info",
-            "/D405/camera_d405/color/image_raw/compressed",
+            "/in_hand_camera/image_raw/compressed",
+            "/third_person_camera/image_raw/compressed",
             "/robot2/franka_robot_state_broadcaster/current_pose",
             "/robot2/franka/joint_states",
             "/robot2/joint_states",
@@ -216,8 +252,11 @@ def generate_launch_description():
             web_server_node,
             declare_bag,
             declare_lerobot_dataset_path,
+            declare_action_mode,
+            declare_controller_type,
             rollout_node,
             ee_motion_controller_node,
+            moveit_ee_controller_node,
             *robot_state_publisher_nodes,
             *julia_nodes,
             bag_play,
