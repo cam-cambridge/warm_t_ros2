@@ -61,6 +61,34 @@ end
     urdf_path::String = "URDFs/franka_description/urdfs/fr3.urdf"
     vm::VMConfig = VMConfig()
     ros::ROSConfig = ROSConfig()
+    desired_joint_order::Vector{String} = [
+        "fr3_joint1",
+        "fr3_joint2",
+        "fr3_joint3",
+        "fr3_joint4",
+        "fr3_joint5",
+        "fr3_joint6",
+        "fr3_joint7",
+    ]
+    joint_limit_joint_names::Vector{String} = [
+        "fr3_joint1",
+        "fr3_joint2",
+        "fr3_joint3",
+        "fr3_joint4",
+        "fr3_joint5",
+        "fr3_joint6",
+        "fr3_joint7",
+    ]
+    joint_limit_stiffness::Vector{Float64} = [
+        150.0,
+        150.0,
+        150.0,
+        250.0,
+        30.0,
+        50.0,
+        30.0,
+    ]
+    joint_limit_offset::Vector{Float64} = [0.4, 0.2, 0.4, 0.2, 0.4, 0.2, 0.4]
     use_position_control::Bool = false
 end
 
@@ -76,19 +104,9 @@ const JointState = pyimport("sensor_msgs.msg").JointState
 const Float64MultiArray = pyimport("std_msgs.msg").Float64MultiArray
 const MarkerArray = pyimport("visualization_msgs.msg").MarkerArray
 
-const DESIRED_JOINT_ORDER = [
-        "fr3_joint1",
-        "fr3_joint2",
-        "fr3_joint3",
-        "fr3_joint4",
-        "fr3_joint5",
-        "fr3_joint6",
-        "fr3_joint7"
-    ] # This is because the Franka joint order in ROS is different from the URDF order
+robot_ndof = length(cfg.desired_joint_order)
 
-robot_ndof = 7
-
-robot_state = RobotState(robot_ndof, DESIRED_JOINT_ORDER)
+robot_state = RobotState(robot_ndof, cfg.desired_joint_order)
 
 # By default, the setup_ros() function contains joint states and torque publishers. An optional robot state publisher
 # is also available in case torque control is not possible.
@@ -171,14 +189,27 @@ add_gravity_compensation!(robot, VMRobotControl.DEFAULT_GRAVITY)
 
 upper_L = Float64[]
 lower_L = Float64[]
-stiffness_limits = [150.0, 150.0, 150.0, 250.0, 30.0, 50.0, 30.0]
-offset = [0.4, 0.2, 0.4, 0.2, 0.4, 0.2, 0.4]
+joint_limit_joint_names = cfg.joint_limit_joint_names
+stiffness_limits = cfg.joint_limit_stiffness
+offset = cfg.joint_limit_offset
+
+if length(joint_limit_joint_names) != robot_ndof
+    error("joint_limit_joint_names length must match desired_joint_order length")
+end
+if length(stiffness_limits) != robot_ndof
+    error("joint_limit_stiffness length must match desired_joint_order length")
+end
+if length(offset) != robot_ndof
+    error("joint_limit_offset length must match desired_joint_order length")
+end
+
 joint_limits = cfg_urdf.joint_limits
-for i in 1:7
-    limits = joint_limits["fr3_joint$i"]
+for i in 1:robot_ndof
+    joint_name = joint_limit_joint_names[i]
+    limits = joint_limits[joint_name]
     push!(upper_L, limits.upper-offset[i])
     push!(lower_L, limits.lower+offset[i])
-    add_coordinate!(robot, JointSubspace("fr3_joint$i"); id="J$i")
+    add_coordinate!(robot, JointSubspace(joint_name); id="J$i")
     add_component!(robot, TanhDamper(0.5, 0.5, "J$i"); id="Joint damper $i")
 end
 
@@ -199,10 +230,6 @@ for (frame_id, position) in tether_points
     global i += 1
 end
 
-add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.0, 0.0, 0.1034)); id="TCP position")
-add_coordinate!(robot, FramePoint("fr3_link8", SVector(0.,  0.08, 0.0)); id="L TCP")
-add_coordinate!(robot, FramePoint("fr3_link8", SVector(0., -0.08, 0.0)); id="R TCP")
-
 vm_robot = deepcopy(robot)
 
 vms = VirtualMechanismSystem("franka_impedance_control", robot, vm_robot)
@@ -216,10 +243,6 @@ num_tether_points = i - 1
 for i in 1:num_tether_points
     add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.4 + 0.01*i, 0.0, 0.4))); id="Target position $i")
 end
-
-offset_repulsion = 0.01
-add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.2, 0.2, offset_repulsion))); id="TCP repulsion point 1")
-add_coordinate!(vms, ReferenceCoord(Ref(SVector(0.2, 0.2, offset_repulsion))); id="TCP repulsion point 2")
 
 # --- Virtual Mechanism Setup ---
 for robot_type in ["robot", "virtual_mechanism"]
@@ -241,13 +264,6 @@ for robot_type in ["robot", "virtual_mechanism"]
     println("Added tether point virtual components to $robot_type")
 end
 
-max_force_repulsion = 0.001
-add_coordinate!(vms, CoordDifference(".robot.TCP position", "TCP repulsion point 1"); id="robot repulsion error")
-add_component!(vms, GaussianSpring("robot repulsion error"; max_force=-max_force_repulsion, width=0.01); id="robot repulsion spring")
-
-add_coordinate!(vms, CoordDifference(".virtual_mechanism.TCP position", "TCP repulsion point 2"); id="virtual robot repulsion error")
-add_component!(vms, GaussianSpring("virtual robot repulsion error"; max_force=-max_force_repulsion, width=0.01); id="virtual robot repulsion spring")
-
 # --- Control Logic Functions ---
 # These functions now read from/write to the shared control_args dictionary
 
@@ -257,11 +273,11 @@ function f_setup(cache)
     wait_for_targets = wait_for_message_data(data_from_ros.fields.targets, 300.0) # Wait for target positions to be received
 
     virtual_joints_ids = Any[]
-    for i in 1:7
+    for i in 1:robot_ndof
         push!(virtual_joints_ids, get_compiled_coordID(cache, ".virtual_mechanism.J$i"))
     end
 
-    joints_ids = [get_compiled_coordID(cache, ".robot.J$i") for i in 1:7]
+    joints_ids = [get_compiled_coordID(cache, ".robot.J$i") for i in 1:robot_ndof]
 
     # This function populates the shared dictionary with initial values
     target_positions = Any[]
@@ -270,18 +286,13 @@ function f_setup(cache)
         push!(target_positions, target_coord_id)
     end
 
-    # target_position = get_compiled_coordID(cache, "Target position")
-    tcp_position = get_compiled_coordID(cache, ".robot.TCP position")
-    tcp_position_virtual = get_compiled_coordID(cache, ".virtual_mechanism.TCP position")
-    repulsion_position = get_compiled_coordID(cache, "TCP repulsion point 1")
-    repulsion_position_virtual = get_compiled_coordID(cache, "TCP repulsion point 2")
-    return virtual_joints_ids, target_positions, tcp_position, tcp_position_virtual, repulsion_position, repulsion_position_virtual, joints_ids, data_from_ros
+    return virtual_joints_ids, target_positions, joints_ids, data_from_ros
     # NOTE: apparently adding data_from_ros to the returned args helps with speed inside f_control
 end
 global counter = 0
 
 function f_control(cache, t, args, dt)
-    virtual_joints_ids, target_positions, tcp_position , tcp_position_virtual, repulsion_position, repulsion_position_virtual, joints_ids, data_from_ros_fcontrol = args
+    virtual_joints_ids, target_positions, joints_ids, data_from_ros_fcontrol = args
     global counter
 
     new_target = read_ros_message_data(data_from_ros_fcontrol.fields.targets)
@@ -294,21 +305,10 @@ function f_control(cache, t, args, dt)
         # print("Updated target position $i to ", cache[target_positions[i]].coord_data.val[], "\n")
     end
 
-    tcp_pos = configuration(cache, tcp_position)
-    tcp_pos_virtual = configuration(cache, tcp_position_virtual)
-    cache[repulsion_position].coord_data.val[] = SVector(tcp_pos[1], tcp_pos[2], offset_repulsion)
-    cache[repulsion_position_virtual].coord_data.val[] = SVector(tcp_pos_virtual[1], tcp_pos_virtual[2], offset_repulsion)
-    if counter % 20 == 0
-        # println("Time: ", t)
-        # println("Virtual robot tcp position: ", tcp_pos_virtual, "\n")
-        counter = 0
-    end
-    counter += 1
-
     uᵣ, uᵥ = get_u(cache)
     current_joint_vals = [configuration(cache, id) for id in joints_ids]
 
-    for i in 1:7
+    for i in 1:robot_ndof
         val = current_joint_vals[i][1]
         if val < lower_L[i]
             force_lower = stiffness_limits[i] * (lower_L[i] - val)
@@ -328,6 +328,9 @@ qᵛ = Float64[]
 
 if cfg.use_position_control
     qᵛ = [0.0, pi/4, 0.0, -pi/4, 0.0, 0.0, 0.0]
+    if length(qᵛ) != robot_ndof
+        error("Default position-control seed length must match desired_joint_order length")
+    end
 end
 
 ros_vm_controller(cvms, qᵛ, publishers; f_control, f_setup)
