@@ -35,26 +35,51 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
-            # D415 camera
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(realsense_launch),
-                launch_arguments=[
-                    ("serial_no", "_151622060391"),
-                    ("camera_name", "camera_d415"),
-                    ("camera_namespace", "D415"),
-                    ("align_depth.enable", "false"),
-                    ("enable_depth", "false"),
+            Node(
+                package="usb_cam",
+                executable="usb_cam_node_exe",
+                name="usb_cam_in_hand",
+                output="screen",
+                parameters=[
+                    {
+                        "video_device": "/dev/video1",
+                        "pixel_format": "mjpeg2rgb",
+                        "image_width": 1280,
+                        "image_height": 720,
+                        "brightness": 128,
+                        "exposure_auto": True,
+                        "autofocus": True,
+                    }
+                ],
+                remappings=[
+                    ("/image_raw", "/in_hand_camera/image_raw"),
+                    ("/image_raw/compressed", "/in_hand_camera/image_raw/compressed"),
+                    ("/camera_info", "/in_hand_camera/camera_info"),
                 ],
             ),
-            # D405 camera
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(realsense_launch),
-                launch_arguments=[
-                    ("serial_no", "_218622271107"),
-                    ("camera_name", "camera_d405"),
-                    ("camera_namespace", "D405"),
-                    ("align_depth.enable", "false"),
-                    ("enable_depth", "false"),
+            Node(
+                package="usb_cam",
+                executable="usb_cam_node_exe",
+                name="usb_cam_third_person",
+                output="screen",
+                parameters=[
+                    {
+                        "video_device": "/dev/video3",
+                        "pixel_format": "mjpeg2rgb",
+                        "image_width": 1280,
+                        "image_height": 720,
+                        "brightness": 128,
+                        "exposure_auto": True,
+                        "autofocus": True,
+                    }
+                ],
+                remappings=[
+                    ("/image_raw", "/third_person_camera/image_raw"),
+                    (
+                        "/image_raw/compressed",
+                        "/third_person_camera/image_raw/compressed",
+                    ),
+                    ("/camera_info", "/third_person_camera/camera_info"),
                 ],
             ),
             # Rosbag recorder node
