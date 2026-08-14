@@ -33,3 +33,13 @@ repositories:
     type: git
     url: https://github.com/omaar97/franka_ros2.git
     version: humble
+
+  sciurus17_ros:
+    type: git
+    url: https://github.com/omaar97/sciurus17_ros.git
+    version: humble
+
+  sciurus17_description:
+    type: git
+    url: https://github.com/omaar97/sciurus17_description.git
+    version: humble

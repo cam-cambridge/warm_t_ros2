@@ -85,6 +85,7 @@ RUN apt-get update \
     ros-${ROS_DISTRO}-compressed-image-transport \
     ros-${ROS_DISTRO}-image-common \
     ros-${ROS_DISTRO}-diagnostic-updater \
+    ros-${ROS_DISTRO}-usb-cam \
     tightvncserver \
     xfce4 \
     xfce4-goodies \
@@ -202,3 +203,14 @@ RUN  mkdir -p /franka_ros2_ws/src && \
     rosdep install --from-paths src --ignore-src --rosdistro humble -y && \
     rm -rf /var/lib/apt/lists/* && \
     rm -rf /franka_ros2_ws
+
+RUN mkdir -p /sciurus_ros2_ws/src && \
+    cd /sciurus_ros2_ws/src && \
+    git clone https://github.com/omaar97/sciurus17_ros.git && \
+    cd /sciurus_ros2_ws/src/sciurus17_ros && git checkout humble && cd - && \
+    git clone https://github.com/omaar97/sciurus17_description.git && \
+    cd /sciurus_ros2_ws/src/sciurus17_description && git checkout humble && cd - && \
+    apt update && cd /sciurus_ros2_ws && \
+    rosdep install --from-paths src --ignore-src --rosdistro humble -y && \
+    rm -rf /var/lib/apt/lists/* && \
+    rm -rf /sciurus_ros2_ws
