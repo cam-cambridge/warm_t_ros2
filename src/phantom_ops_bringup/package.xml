@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+    <name>phantom_ops_bringup</name>
+    <version>0.1.0</version>
+    <description>Composable launch files for Phantom OPS workflows.</description>
+    <maintainer email="you@example.com">Your Name</maintainer>
+    <license>Apache License 2.0</license>
+
+    <buildtool_depend>ament_python</buildtool_depend>
+
+    <exec_depend>ament_index_python</exec_depend>
+    <exec_depend>example_pubsub</exec_depend>
+    <exec_depend>franka_bringup</exec_depend>
+    <exec_depend>foxglove_bridge</exec_depend>
+    <exec_depend>gripper_closure</exec_depend>
+    <exec_depend>launch</exec_depend>
+    <exec_depend>launch_ros</exec_depend>
+    <exec_depend>maniskill_sim</exec_depend>
+    <exec_depend>mujoco_sim</exec_depend>
+    <exec_depend>phantom_ops_retarget</exec_depend>
+    <exec_depend>realsense2_camera</exec_depend>
+    <exec_depend>robot_state_publisher</exec_depend>
+    <exec_depend>sciurus17_description</exec_depend>
+    <exec_depend>usb_cam</exec_depend>
+    <exec_depend>virtual_model_controller</exec_depend>
+
+    <test_depend>ament_flake8</test_depend>
+    <test_depend>ament_pep257</test_depend>
+
+    <export>
+        <build_type>ament_python</build_type>
+    </export>
+</package>
