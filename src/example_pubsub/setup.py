@@ -51,6 +51,7 @@ setup(
             "mediapipe_pose_landmarker = example_pubsub.mediapipe_pose_landmarker:main",
             "dynamic_static_transform_publisher = example_pubsub.dynamic_static_transform_publisher:main",
             "rosbag_recorder = example_pubsub.rosbag_recorder:main",
+            "sciurus17_gripper_mapper = example_pubsub.sciurus17_gripper_mapper:main",
         ],
     },
 )

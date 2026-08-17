@@ -97,7 +97,7 @@ def generate_launch_description():
                     str(vmc_resource_dir / "vmc_config_sciurus_left_irl.toml"),
                     "ros.node_name=vmc_ros2_node_vmc1",
                     "ros.joint_state_topic=/joint_states",
-                    "ros.joint_state_command_topic=/vmc1/controller/target_joint_states",
+                    "ros.joint_state_command_topic=/left_arm_effort_controller/commands",
                     "ros.robot_tether_points_topic=/vmc1/robot/tether_points",
                     "ros.target_position_topic=/vmc1/arm/tether_points",
                     f"urdf_path={sciurus_urdf_left_path}",
@@ -112,8 +112,8 @@ def generate_launch_description():
                     str(vmc_resource_dir / "vmc_config_sciurus_right_irl.toml"),
                     "ros.node_name=vmc_ros2_node_vmc2",
                     "ros.joint_state_topic=/joint_states",
-                    "ros.joint_state_command_topic=/vmc2/controller/target_joint_states",
-                    "ros.robot_tether_points_topic=/vmc1/robot/tether_points",
+                    "ros.joint_state_command_topic=/right_arm_effort_controller/commands",
+                    "ros.robot_tether_points_topic=/vmc2/robot/tether_points",
                     "ros.target_position_topic=/vmc2/arm/tether_points",
                     f"urdf_path={sciurus_urdf_right_path}",
                 ],
@@ -185,6 +185,38 @@ def generate_launch_description():
                     "end_effector_frame_right": "r_gripperA_base_link",
                     "use_sim_time": LaunchConfiguration("use_sim_time"),
                 },
+            ),
+            Node(
+                package="example_pubsub",
+                executable="sciurus17_gripper_mapper",
+                name="left_gripper_mapper",
+                output="screen",
+                parameters=[
+                    {
+                        "hand_side": "left",
+                        "finger_distance_topic": "/hand/finger_distance",
+                        "gripper_command_topic": "left_gripper_position_controller/commands",
+                        "threshold": 0.05,
+                        "open_position": 0.08,
+                        "closed_position": 0.0,
+                    }
+                ],
+            ),
+            Node(
+                package="example_pubsub",
+                executable="sciurus17_gripper_mapper",
+                name="right_gripper_mapper",
+                output="screen",
+                parameters=[
+                    {
+                        "hand_side": "right",
+                        "finger_distance_topic": "/hand/finger_distance",
+                        "gripper_command_topic": "right_gripper_position_controller/commands",
+                        "threshold": 0.05,
+                        "open_position": 0.08,
+                        "closed_position": 0.0,
+                    }
+                ],
             ),
         ]
     )
