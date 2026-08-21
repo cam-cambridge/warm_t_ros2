@@ -49,11 +49,7 @@ class Sciurus17GripperMapper(Node):
         self._closed_position = float(self.get_parameter("closed_position").value)
 
         self.get_logger().info(
-            "Mapped %s -> %s using threshold=%.3f, hand_side=%s",
-            distance_topic,
-            command_topic,
-            self._threshold,
-            hand_side,
+            f"Mapped {distance_topic} -> {command_topic} using threshold={self._threshold:.3f}, hand_side={hand_side}"
         )
 
     def _distance_callback(self, msg):

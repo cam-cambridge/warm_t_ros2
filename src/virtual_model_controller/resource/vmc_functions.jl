@@ -27,7 +27,7 @@ try
 
     pymsg = Float64MultiArray()
     joint_state_msg = JointState()
-    joint_state_msg.name = pylist(DESIRED_JOINT_ORDER)
+    joint_state_msg.name = pylist(cfg.desired_joint_order)
     println("Created ROS message templates.")
 
     let # Set initial joint state in cache

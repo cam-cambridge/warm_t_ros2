@@ -26,6 +26,18 @@ def generate_launch_description():
                 parameters=[
                     {"robot_description": description_loader.load()},
                     {"use_sim_time": use_sim_time},
+                    {"frame_prefix": f"robot1/"},
+                ],
+            ),
+            Node(
+                package="robot_state_publisher",
+                executable="robot_state_publisher",
+                name="robot_state_publisher",
+                output="screen",
+                parameters=[
+                    {"robot_description": description_loader.load()},
+                    {"use_sim_time": use_sim_time},
+                    {"frame_prefix": f"robot2/"},
                 ],
             ),
         ]
