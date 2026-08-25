@@ -11,7 +11,8 @@ from example_pubsub.opti_media_mapping import MEDIAPIPE_ID_TO_OPTITRACK_NAME
 # Import the RigidBodies message type (adjust import based on your package)
 # from your_package.msg import RigidBodies
 
-FINGER_RIGID_BODY_NAMES = {"366", "367"}
+RIGHT_FINGER_RIGID_BODY_NAMES = ("366", "367")
+LEFT_FINGER_RIGID_BODY_NAMES = ("368", "369")
 
 
 class OptiTrackAdaptor(Node):
@@ -34,8 +35,12 @@ class OptiTrackAdaptor(Node):
             MarkerArray, "optitrack/landmark_visualization", 10
         )
 
-        self.finger_distance_publisher = self.create_publisher(
+        self.right_finger_distance_publisher = self.create_publisher(
             Float64, "hand/finger_distance", 10
+        )
+
+        self.left_finger_distance_publisher = self.create_publisher(
+            Float64, "hand/left/finger_distance", 10
         )
 
         self.get_logger().info("OptiTrack Adaptor node started")
@@ -86,39 +91,55 @@ class OptiTrackAdaptor(Node):
                 marker.color.b = 0.0
                 marker_array.markers.append(marker)
             else:
-                self.get_logger().warn(
-                    f"OptiTrack Name: {opti_name} not found in current rigid bodies"
-                )
-                raise ValueError(
-                    f"OptiTrack Name: {opti_name} not found in current rigid bodies"
-                )
+                # self.get_logger().warn(
+                #     f"OptiTrack Name: {opti_name} not found in current rigid bodies"
+                # )
+                # raise ValueError(
+                #     f"OptiTrack Name: {opti_name} not found in current rigid bodies"
+                # )
+                pass
 
         self.landmark_publisher.publish(pose_array)
         self.landmark_visualization_publisher.publish(marker_array)
 
-        # Check if both finger rigid body names are in opti_poses
+        right_finger_distance = self._compute_finger_distance(
+            opti_poses, RIGHT_FINGER_RIGID_BODY_NAMES, "right"
+        )
+        if right_finger_distance is not None:
+            self.right_finger_distance_publisher.publish(
+                Float64(data=right_finger_distance)
+            )
+
+        left_finger_distance = self._compute_finger_distance(
+            opti_poses, LEFT_FINGER_RIGID_BODY_NAMES, "left"
+        )
+        if left_finger_distance is not None:
+            self.left_finger_distance_publisher.publish(
+                Float64(data=left_finger_distance)
+            )
+
+    def _compute_finger_distance(self, opti_poses, finger_rigid_body_names, hand_side):
         finger_poses = []
-        for finger_id in FINGER_RIGID_BODY_NAMES:
-            if finger_id not in opti_poses.keys():
+        for finger_id in finger_rigid_body_names:
+            finger_pose = opti_poses.get(finger_id)
+            if finger_pose is None:
                 self.get_logger().warn(
-                    f"Finger rigid body {finger_id} not found in opti_poses",
+                    f"{hand_side.title()} finger rigid body {finger_id} not found in opti_poses",
                     throttle_duration_sec=5.0,
                 )
-            else:
-                finger_pose = opti_poses[finger_id]
-                finger_poses.append(finger_pose)
+                return None
+            finger_poses.append(finger_pose)
 
-        if len(finger_poses) == 2:
-            finger_distance = np.linalg.norm(
-                np.array(
-                    [
-                        finger_poses[0].position.x - finger_poses[1].position.x,
-                        finger_poses[0].position.y - finger_poses[1].position.y,
-                        finger_poses[0].position.z - finger_poses[1].position.z,
-                    ]
-                )
+        finger_distance = np.linalg.norm(
+            np.array(
+                [
+                    finger_poses[0].position.x - finger_poses[1].position.x,
+                    finger_poses[0].position.y - finger_poses[1].position.y,
+                    finger_poses[0].position.z - finger_poses[1].position.z,
+                ]
             )
-            self.finger_distance_publisher.publish(Float64(data=finger_distance))
+        )
+        return finger_distance
 
 
 def main(args=None):

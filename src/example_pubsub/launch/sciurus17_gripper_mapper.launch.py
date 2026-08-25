@@ -12,7 +12,7 @@ def generate_launch_description():
                 parameters=[
                     {
                         "hand_side": "left",
-                        "finger_distance_topic": "/hand/finger_distance",
+                        "finger_distance_topic": "/hand/left/finger_distance",
                         "gripper_command_topic": "left_gripper_position_controller/commands",
                         "threshold": 0.05,
                         "open_position": 0.08,
