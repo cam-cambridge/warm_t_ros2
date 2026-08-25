@@ -7,6 +7,7 @@ from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from sciurus17_description.robot_description_loader import RobotDescriptionLoader
@@ -79,6 +80,11 @@ def generate_launch_description():
                 default_value="/rigid_bodies",
                 description="Whitespace-separated human-bag topics to replay.",
             ),
+            DeclareLaunchArgument(
+                "use_diagnostic_torque",
+                default_value="false",
+                description="Publish Julia torque output to a diagnostic topic instead of the real controller command topic.",
+            ),
             include_launch(
                 "phantom_ops_bringup",
                 "launch/components/robot/rosbag.launch.py",
@@ -97,6 +103,22 @@ def generate_launch_description():
                     str(vmc_resource_dir / "vmc_config_sciurus_left_irl.toml"),
                     "ros.node_name=vmc_ros2_node_vmc1",
                     "ros.joint_state_topic=/joint_states",
+                    "ros.torque_command_topic=/left_arm_effort_controller/diagnostic_torque",
+                    "ros.robot_tether_points_topic=/vmc1/robot/tether_points",
+                    "ros.target_position_topic=/vmc1/arm/tether_points",
+                    f"urdf_path={sciurus_urdf_left_path}",
+                ],
+                output="screen",
+                emulate_tty=True,
+                condition=IfCondition(LaunchConfiguration("use_diagnostic_torque")),
+            ),
+            ExecuteProcess(
+                cmd=[
+                    "julia",
+                    str(vmc_script),
+                    str(vmc_resource_dir / "vmc_config_sciurus_left_irl.toml"),
+                    "ros.node_name=vmc_ros2_node_vmc1",
+                    "ros.joint_state_topic=/joint_states",
                     "ros.torque_command_topic=/left_arm_effort_controller/commands",
                     "ros.robot_tether_points_topic=/vmc1/robot/tether_points",
                     "ros.target_position_topic=/vmc1/arm/tether_points",
@@ -104,6 +126,23 @@ def generate_launch_description():
                 ],
                 output="screen",
                 emulate_tty=True,
+                condition=UnlessCondition(LaunchConfiguration("use_diagnostic_torque")),
+            ),
+            ExecuteProcess(
+                cmd=[
+                    "julia",
+                    str(vmc_script),
+                    str(vmc_resource_dir / "vmc_config_sciurus_right_irl.toml"),
+                    "ros.node_name=vmc_ros2_node_vmc2",
+                    "ros.joint_state_topic=/joint_states",
+                    "ros.torque_command_topic=/right_arm_effort_controller/diagnostic_torque",
+                    "ros.robot_tether_points_topic=/vmc2/robot/tether_points",
+                    "ros.target_position_topic=/vmc2/arm/tether_points",
+                    f"urdf_path={sciurus_urdf_right_path}",
+                ],
+                output="screen",
+                emulate_tty=True,
+                condition=IfCondition(LaunchConfiguration("use_diagnostic_torque")),
             ),
             ExecuteProcess(
                 cmd=[
@@ -119,6 +158,7 @@ def generate_launch_description():
                 ],
                 output="screen",
                 emulate_tty=True,
+                condition=UnlessCondition(LaunchConfiguration("use_diagnostic_torque")),
             ),
             Node(
                 package="example_pubsub",
