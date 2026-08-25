@@ -21,6 +21,9 @@ def _launch_setup(context, *args, **kwargs):
     hip_to_shoulder_interpolation_ratio = float(
         LaunchConfiguration("hip_to_shoulder_interpolation_ratio").perform(context)
     )
+    eef_tether_point_lever_distance = float(
+        LaunchConfiguration("eef_tether_point_lever_distance").perform(context)
+    )
     use_sim_time = LaunchConfiguration("use_sim_time").perform(context).lower()
     namespace_left = LaunchConfiguration("namespace_left").perform(context)
     namespace_right = LaunchConfiguration("namespace_right").perform(context)
@@ -58,6 +61,7 @@ def _launch_setup(context, *args, **kwargs):
                 {"robot_description_topic": robot_description_topic},
                 {
                     "hip_to_shoulder_interpolation_ratio": hip_to_shoulder_interpolation_ratio,
+                    "eef_tether_point_lever_distance": eef_tether_point_lever_distance,
                     "namespace_left": namespace_left,
                     "namespace_right": namespace_right,
                     "link_names_left": link_names_left,
@@ -108,6 +112,11 @@ def generate_launch_description():
                 "hip_to_shoulder_interpolation_ratio",
                 default_value="0.5",
                 description="Ratio for shifting the hip landmark toward the shoulder.",
+            ),
+            DeclareLaunchArgument(
+                "eef_tether_point_lever_distance",
+                default_value="0.1",
+                description="Distance used to offset tether points from the end effector.",
             ),
             DeclareLaunchArgument(
                 "use_sim_time",
