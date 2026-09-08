@@ -43,3 +43,13 @@ repositories:
     type: git
     url: https://github.com/omaar97/sciurus17_description.git
     version: humble
+
+  openarm_ros2:
+    type: git
+    url: https://github.com/enactic/openarm_ros2.git
+    version: humble
+
+  openarm_description:
+    type: git
+    url: https://github.com/enactic/openarm_description.git
+    version: humble

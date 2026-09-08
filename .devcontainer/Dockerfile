@@ -214,3 +214,13 @@ RUN mkdir -p /sciurus_ros2_ws/src && \
     rosdep install --from-paths src --ignore-src --rosdistro humble -y && \
     rm -rf /var/lib/apt/lists/* && \
     rm -rf /sciurus_ros2_ws
+
+RUN mkdir -p /openarm_ros2_ws/src && \
+    cd /openarm_ros2_ws/src && \
+    git clone https://github.com/enactic/openarm_ros2.git && \
+    git clone https://github.com/enactic/openarm_description.git && \
+    git clone https://github.com/enactic/openarm_can.git && \
+    apt update && cd /openarm_ros2_ws && \
+    rosdep install --from-paths src --ignore-src --rosdistro humble -y && \
+    rm -rf /var/lib/apt/lists/* && \
+    rm -rf /openarm_ros2_ws
