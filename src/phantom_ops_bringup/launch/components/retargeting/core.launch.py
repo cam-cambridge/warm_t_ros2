@@ -24,6 +24,30 @@ def _launch_setup(context, *args, **kwargs):
     eef_tether_point_lever_distance = float(
         LaunchConfiguration("eef_tether_point_lever_distance").perform(context)
     )
+    eef_offset_vector_left = [
+        float(value)
+        for value in shlex.split(
+            LaunchConfiguration("eef_offset_vector_left").perform(context)
+        )
+    ]
+    eef_offset_vector_right = [
+        float(value)
+        for value in shlex.split(
+            LaunchConfiguration("eef_offset_vector_right").perform(context)
+        )
+    ]
+    eef_frame_y_vector_left = [
+        float(value)
+        for value in shlex.split(
+            LaunchConfiguration("eef_frame_y_vector_left").perform(context)
+        )
+    ]
+    eef_frame_y_vector_right = [
+        float(value)
+        for value in shlex.split(
+            LaunchConfiguration("eef_frame_y_vector_right").perform(context)
+        )
+    ]
     use_sim_time = LaunchConfiguration("use_sim_time").perform(context).lower()
     namespace_left = LaunchConfiguration("namespace_left").perform(context)
     namespace_right = LaunchConfiguration("namespace_right").perform(context)
@@ -62,6 +86,10 @@ def _launch_setup(context, *args, **kwargs):
                 {
                     "hip_to_shoulder_interpolation_ratio": hip_to_shoulder_interpolation_ratio,
                     "eef_tether_point_lever_distance": eef_tether_point_lever_distance,
+                    "eef_offset_vector_left": eef_offset_vector_left,
+                    "eef_offset_vector_right": eef_offset_vector_right,
+                    "eef_frame_y_vector_left": eef_frame_y_vector_left,
+                    "eef_frame_y_vector_right": eef_frame_y_vector_right,
                     "namespace_left": namespace_left,
                     "namespace_right": namespace_right,
                     "link_names_left": link_names_left,
@@ -117,6 +145,26 @@ def generate_launch_description():
                 "eef_tether_point_lever_distance",
                 default_value="0.1",
                 description="Distance used to offset tether points from the end effector.",
+            ),
+            DeclareLaunchArgument(
+                "eef_offset_vector_left",
+                default_value="0.0 0.0 0.1",
+                description="Per-side offset vector for the left end-effector tether points.",
+            ),
+            DeclareLaunchArgument(
+                "eef_offset_vector_right",
+                default_value="0.0 0.0 0.1",
+                description="Per-side offset vector for the right end-effector tether points.",
+            ),
+            DeclareLaunchArgument(
+                "eef_frame_y_vector_left",
+                default_value="-1.0 0.0 0.0",
+                description="Per-side y-axis direction for the left end-effector tether points.",
+            ),
+            DeclareLaunchArgument(
+                "eef_frame_y_vector_right",
+                default_value="1.0 0.0 0.0",
+                description="Per-side y-axis direction for the right end-effector tether points.",
             ),
             DeclareLaunchArgument(
                 "use_sim_time",

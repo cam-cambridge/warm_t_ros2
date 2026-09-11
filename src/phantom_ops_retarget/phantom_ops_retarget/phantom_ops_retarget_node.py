@@ -175,6 +175,22 @@ class PhantomOpsRetarget(Node):
             .get_parameter_value()
             .bool_value
         )
+        self.eef_offset_vector_left = np.array(
+            self.declare_parameter("eef_offset_vector_left", [0.0, 0.0, 0.1]).value,
+            dtype=float,
+        )
+        self.eef_offset_vector_right = np.array(
+            self.declare_parameter("eef_offset_vector_right", [0.0, 0.0, 0.1]).value,
+            dtype=float,
+        )
+        self.eef_frame_y_vector_left = np.array(
+            self.declare_parameter("eef_frame_y_vector_left", [-1.0, 0.0, 0.0]).value,
+            dtype=float,
+        )
+        self.eef_frame_y_vector_right = np.array(
+            self.declare_parameter("eef_frame_y_vector_right", [1.0, 0.0, 0.0]).value,
+            dtype=float,
+        )
 
     def _get_side_config(self, side: str):
         if side == "left":
@@ -233,16 +249,12 @@ class PhantomOpsRetarget(Node):
             self.get_logger().info(
                 "URDF contains 'l_gripperA', guessing this is sciurus"
             )
-            default_left_link_names = (
-                ["body_link"]
-                + [f"l_link{i}" for i in range(1, 8)]
-                + ["l_gripperB_link"]
-            )
-            default_right_link_names = (
-                ["body_link"]
-                + [f"r_link{i}" for i in range(1, 8)]
-                + ["r_gripperB_link"]
-            )
+            default_left_link_names = ["body_link"] + [
+                f"l_link{i}" for i in range(1, 8)
+            ]
+            default_right_link_names = ["body_link"] + [
+                f"r_link{i}" for i in range(1, 8)
+            ]
             if not self.link_names_left:
                 self.link_names_left = default_left_link_names
             if not self.link_names_right:
@@ -650,6 +662,26 @@ class PhantomOpsRetarget(Node):
         else:
             self.marker_pub.publish(ma)
 
+    def _get_eef_tether_points(self, side: str):
+        if side == "left":
+            offset = np.asarray(self.eef_offset_vector_left, dtype=float)
+            frame_y = np.asarray(self.eef_frame_y_vector_left, dtype=float)
+        else:
+            offset = np.asarray(self.eef_offset_vector_right, dtype=float)
+            frame_y = np.asarray(self.eef_frame_y_vector_right, dtype=float)
+
+        norm = np.linalg.norm(frame_y)
+        if norm > 0:
+            frame_y = frame_y / norm
+        else:
+            frame_y = np.array([1.0, 0.0, 0.0], dtype=float)
+
+        lever_distance = self.eef_tether_point_lever_distance
+        return [
+            frame_y * lever_distance + offset,
+            -frame_y * lever_distance + offset,
+        ]
+
     def _cb_landmarks(self, msg: PoseArray):
         n_tether_points = 10
         tether_data = {"left": {}, "right": {}}
@@ -666,8 +698,9 @@ class PhantomOpsRetarget(Node):
             new_poses = self.process_one_arm(msg, side=side)
             tether_data[side]["processed_arm_poses"] = new_poses
             # sample 10 tether points along each arm and publish as target
+            arm_poses = new_poses[:-3]  # without the hand
             tether_points, _ = self.sample_tether_points_along_arm(
-                new_poses[:-2], n_tether_points
+                arm_poses, n_tether_points
             )
             hand_tether_points = self.sample_tether_points_in_hand(new_poses)
             tether_points.extend(hand_tether_points)
@@ -685,18 +718,7 @@ class PhantomOpsRetarget(Node):
             )
 
             if len(target_points) != 0:
-                # sample tether points in the end effector
-                eef_tether_point_to_eef_center_distance = (
-                    self.eef_tether_point_lever_distance
-                )
-                eef_frame_y_vector = np.array([-1.0, 1.0, 0.0])
-                eef_frame_y_vector = eef_frame_y_vector / np.linalg.norm(
-                    eef_frame_y_vector
-                )
-                eef_tether_points = [
-                    eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
-                    -eef_frame_y_vector * eef_tether_point_to_eef_center_distance,
-                ]
+                eef_tether_points = self._get_eef_tether_points(side)
                 target_points.extend(eef_tether_points)
                 segment_names.extend([end_effector_frame] * len(eef_tether_points))
 
