@@ -1,6 +1,12 @@
+from __future__ import annotations
+
 import json
+import struct
 import threading
 import time
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import List, Optional, Sequence, Union
 
 import rclpy
 from geometry_msgs.msg import Pose, PoseArray
@@ -9,6 +15,233 @@ from std_msgs.msg import Float64, Header
 from visualization_msgs.msg import Marker, MarkerArray
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
+
+BytesLike = Union[bytes, bytearray, memoryview]
+
+
+class KeypointsParseError(ValueError):
+    pass
+
+
+class MessageType(IntEnum):
+    KEYPOINTS_PAYLOAD_HEADER = 3
+    KEYPOINTS_BLOCK_HEADER = 4
+    KEYPOINTS_PAYLOAD_FOOTER = 5
+
+
+class BlockKind(IntEnum):
+    KEYPOINTS_3D = 0
+    SKELETON_3D = 1
+    SKELETON_OVERLAY_2D = 2
+    CHARUCO_OVERLAY_2D = 3
+
+
+class DtypeCode(IntEnum):
+    FLOAT32 = 0
+    FLOAT64 = 1
+
+
+CAMERA_ID_BYTES = 16
+TRACKER_ID_BYTES = 32
+
+KEYPOINTS_PAYLOAD_HEADER_SIZE = 24
+KEYPOINTS_PAYLOAD_FOOTER_SIZE = 24
+KEYPOINTS_BLOCK_HEADER_SIZE = 60
+
+
+@dataclass(frozen=True)
+class KeypointBlock:
+    kind: BlockKind
+    tracker_id: str
+    camera_id: str
+    num_points: int
+    dims: int
+    dtype_code: DtypeCode
+    interleaved: Sequence[float]
+    point_names: Optional[List[str]]
+
+
+@dataclass(frozen=True)
+class ParsedKeypointsMessage:
+    frame_number: int
+    blocks: List[KeypointBlock]
+
+
+def is_keypoints_message(buffer: BytesLike) -> bool:
+    mv = memoryview(buffer)
+    return len(mv) >= 1 and mv[0] == MessageType.KEYPOINTS_PAYLOAD_HEADER
+
+
+def parse_keypoints_message(buffer: BytesLike) -> ParsedKeypointsMessage:
+    mv = memoryview(buffer)
+    total_len = len(mv)
+
+    if total_len < KEYPOINTS_PAYLOAD_HEADER_SIZE + KEYPOINTS_PAYLOAD_FOOTER_SIZE:
+        raise KeypointsParseError(f"Keypoints buffer too small: {total_len} bytes")
+
+    header_type = _u8(mv, 0)
+    if header_type != MessageType.KEYPOINTS_PAYLOAD_HEADER:
+        raise KeypointsParseError(
+            f"Unexpected payload header message_type={header_type}"
+        )
+
+    frame_number = _i64_le(mv, 8)
+    num_blocks = _u32_le(mv, 16)
+
+    blocks: List[KeypointBlock] = []
+    cursor = KEYPOINTS_PAYLOAD_HEADER_SIZE
+
+    for b in range(num_blocks):
+        if cursor + KEYPOINTS_BLOCK_HEADER_SIZE > total_len:
+            raise KeypointsParseError(f"Block {b} header runs past end of buffer")
+
+        message_type = _u8(mv, cursor + 0)
+        if message_type != MessageType.KEYPOINTS_BLOCK_HEADER:
+            raise KeypointsParseError(
+                f"Block {b} has unexpected message_type={message_type}"
+            )
+
+        kind_raw = _u8(mv, cursor + 1)
+        dtype_raw = _u8(mv, cursor + 2)
+        dims = _u8(mv, cursor + 3)
+
+        if dims not in (2, 3):
+            raise KeypointsParseError(f"Block {b} has unsupported dims={dims}")
+
+        try:
+            kind = BlockKind(kind_raw)
+        except ValueError as e:
+            raise KeypointsParseError(
+                f"Block {b} has unknown block_kind={kind_raw}"
+            ) from e
+
+        try:
+            dtype_code = DtypeCode(dtype_raw)
+        except ValueError as e:
+            raise KeypointsParseError(
+                f"Block {b} has unknown dtype_code={dtype_raw}"
+            ) from e
+
+        camera_id = _read_ascii_field(mv, cursor + 4, CAMERA_ID_BYTES)
+        tracker_id = _read_ascii_field(mv, cursor + 20, TRACKER_ID_BYTES)
+        num_points = _u32_le(mv, cursor + 52)
+        data_byte_length = _u32_le(mv, cursor + 56)
+
+        dtype_size = _dtype_byte_size(dtype_code)
+        expected_float_bytes = num_points * (dims + 1) * dtype_size
+
+        cursor += KEYPOINTS_BLOCK_HEADER_SIZE
+        block_data_start = cursor
+        block_data_end = block_data_start + data_byte_length
+
+        if block_data_end > total_len:
+            raise KeypointsParseError(f"Block {b} data runs past end of buffer")
+
+        point_names: Optional[List[str]] = None
+        float_offset = block_data_start
+
+        # Optional embedded names format:
+        # [4 bytes names_len][names_len bytes of null-delimited utf-8][padding][float payload]
+        if (
+            data_byte_length > expected_float_bytes
+            and data_byte_length >= expected_float_bytes + 4
+        ):
+            names_len = _u32_le(mv, block_data_start)
+            names_start = block_data_start + 4
+            names_end = names_start + names_len
+
+            if (
+                names_len > 0
+                and names_end <= block_data_end
+                and (names_end + expected_float_bytes) <= block_data_end
+            ):
+                names_blob = bytes(mv[names_start:names_end])
+                names = [
+                    chunk.decode("utf-8", errors="replace")
+                    for chunk in names_blob.split(b"\x00")
+                    if chunk
+                ]
+                if len(names) == num_points:
+                    point_names = names
+                    float_offset = _align_up(names_end, dtype_size)
+
+        if float_offset + expected_float_bytes > block_data_end:
+            raise KeypointsParseError(
+                f"Block {b} float payload out of range "
+                f"(offset={float_offset}, expected={expected_float_bytes}, block_end={block_data_end})"
+            )
+
+        element_count = num_points * (dims + 1)
+        interleaved = _unpack_interleaved(mv, float_offset, element_count, dtype_code)
+
+        blocks.append(
+            KeypointBlock(
+                kind=kind,
+                tracker_id=tracker_id,
+                camera_id=camera_id,
+                num_points=num_points,
+                dims=dims,
+                dtype_code=dtype_code,
+                interleaved=interleaved,
+                point_names=point_names,
+            )
+        )
+
+        cursor = float_offset + expected_float_bytes
+
+    if cursor + KEYPOINTS_PAYLOAD_FOOTER_SIZE > total_len:
+        raise KeypointsParseError(
+            f"Footer runs past end of buffer (cursor={cursor}, total={total_len})"
+        )
+
+    footer_type = _u8(mv, cursor + 0)
+    if footer_type != MessageType.KEYPOINTS_PAYLOAD_FOOTER:
+        raise KeypointsParseError(f"Footer has unexpected message_type={footer_type}")
+
+    return ParsedKeypointsMessage(frame_number=frame_number, blocks=blocks)
+
+
+def _dtype_byte_size(code: DtypeCode) -> int:
+    if code == DtypeCode.FLOAT32:
+        return 4
+    if code == DtypeCode.FLOAT64:
+        return 8
+    raise KeypointsParseError(f"Unsupported dtype code: {code}")
+
+
+def _read_ascii_field(mv: memoryview, offset: int, size: int) -> str:
+    raw = bytes(mv[offset : offset + size])
+    zero = raw.find(b"\x00")
+    if zero != -1:
+        raw = raw[:zero]
+    return raw.decode("ascii", errors="replace")
+
+
+def _align_up(value: int, alignment: int) -> int:
+    return (value + alignment - 1) & ~(alignment - 1)
+
+
+def _u8(mv: memoryview, offset: int) -> int:
+    return mv[offset]
+
+
+def _u32_le(mv: memoryview, offset: int) -> int:
+    return struct.unpack_from("<I", mv, offset)[0]
+
+
+def _i64_le(mv: memoryview, offset: int) -> int:
+    return struct.unpack_from("<q", mv, offset)[0]
+
+
+def _unpack_interleaved(
+    mv: memoryview, offset: int, element_count: int, dtype_code: DtypeCode
+) -> Sequence[float]:
+    if dtype_code == DtypeCode.FLOAT32:
+        return struct.unpack_from(f"<{element_count}f", mv, offset)
+    if dtype_code == DtypeCode.FLOAT64:
+        return struct.unpack_from(f"<{element_count}d", mv, offset)
+    raise KeypointsParseError(f"Unsupported dtype code: {dtype_code}")
+
 
 KEYPOINT_NAME_TO_MIDEAPIPE_KEYPOINT_INDEX = {
     "left_ankle": "LEFT_ANKLE",
@@ -169,6 +402,7 @@ class FreeMoCapAdaptor(Node):
                     while not self._ws_stop_event.is_set():
                         try:
                             message = ws.recv(timeout=1.0)
+                            binary_payload = message
                         except TimeoutError:
                             continue
 
@@ -188,7 +422,7 @@ class FreeMoCapAdaptor(Node):
                         message_count += 1
                         if isinstance(payload, dict):
                             message_type = payload.get("message_type", "unknown")
-                            self.get_logger().debug(
+                            self.get_logger().info(
                                 f"WebSocket message #{message_count}: type={message_type}, keys={list(payload.keys())}"
                             )
                             if message_type == "frontend_payload":
@@ -199,15 +433,23 @@ class FreeMoCapAdaptor(Node):
                                 reply_msg = {
                                     "frameNumber": frame_number,
                                 }
-                                self.get_logger().debug(
+                                self.get_logger().info(
                                     f"Replying to frame {frame_number} with: {reply_msg}"
                                 )
                                 ws.send(json.dumps(reply_msg))
-                                self.publish_landmarks(payload["keypoints_raw"])
+
+                                # print(type(payload), payload)
+                                # self.get_logger().info(str(payload))
+                                # self.publish_landmarks(payload["keypoints_raw"])
                         else:
-                            self.get_logger().debug(
+                            self.get_logger().info(
                                 f"WebSocket message #{message_count}: non-JSON payload ({len(message_text)} chars)"
                             )
+                            try:
+                                parsed_message = parse_keypoints_message(binary_payload)
+                                self.get_logger().info(str(parsed_message))
+                            except:
+                                pass
 
                         if not schema_seen:
                             if isinstance(payload, dict) and "schemas" in payload:
@@ -223,7 +465,7 @@ class FreeMoCapAdaptor(Node):
                                     )
                                     schema_seen = True
 
-                        self.get_logger().debug(
+                        self.get_logger().info(
                             f"Received FreeMoCap websocket message ({len(message_text)} chars)"
                         )
             except (
@@ -274,7 +516,7 @@ class FreeMoCapAdaptor(Node):
                             "data": freemocap_keypoint_data,
                         }
                     )
-                    self.get_logger().debug(
+                    self.get_logger().info(
                         f"MediaPipe landmark {mediapipe_landmark_name} mapped to FreeMoCap keypoint {freemocap_keypoint_name} with data: {freemocap_keypoint_data}"
                     )
         if len(landmarks_data) == len(MEDIAPIPE_ESSENTIAL_POSE_LANDMARKS):
