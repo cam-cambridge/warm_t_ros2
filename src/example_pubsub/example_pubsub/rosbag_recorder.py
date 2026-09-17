@@ -112,6 +112,7 @@ class RosbagRecorder(Node):
             self._bag_path,
             "-s",
             "mcap",
+            "--all-services",
         ]
         if record_all:
             cmd.append("--all")
