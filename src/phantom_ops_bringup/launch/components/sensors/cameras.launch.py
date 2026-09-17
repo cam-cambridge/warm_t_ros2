@@ -4,9 +4,10 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
-def _camera_node(name, device, image_topic, camera_info_topic):
+def _camera_node(name, device, image_topic, camera_info_topic, framerate):
     return Node(
         package="usb_cam",
         executable="usb_cam_node_exe",
@@ -21,6 +22,7 @@ def _camera_node(name, device, image_topic, camera_info_topic):
                 "brightness": 128,
                 "exposure_auto": True,
                 "autofocus": True,
+                "framerate": ParameterValue(framerate, value_type=float),
             }
         ],
         remappings=[
@@ -34,22 +36,26 @@ def _camera_node(name, device, image_topic, camera_info_topic):
 def generate_launch_description():
     in_hand_device = LaunchConfiguration("in_hand_device")
     third_person_device = LaunchConfiguration("third_person_device")
+    framerate = LaunchConfiguration("framerate")
 
     return LaunchDescription(
         [
             DeclareLaunchArgument("in_hand_device", default_value="/dev/video1"),
             DeclareLaunchArgument("third_person_device", default_value="/dev/video3"),
+            DeclareLaunchArgument("framerate", default_value="20.0"),
             _camera_node(
                 "usb_cam_in_hand",
                 in_hand_device,
                 "/in_hand_camera/image_raw",
                 "/in_hand_camera/camera_info",
+                framerate,
             ),
             _camera_node(
                 "usb_cam_third_person",
                 third_person_device,
                 "/third_person_camera/image_raw",
                 "/third_person_camera/camera_info",
+                framerate,
             ),
         ]
     )
