@@ -1,10 +1,16 @@
+# syntax=docker/dockerfile:1
 FROM osrf/ros:humble-desktop-full
 
 ENV ROS_DISTRO=humble
 
+RUN sed -i "s|archive.ubuntu.com|azure.archive.ubuntu.com|g" /etc/apt/sources.list \
+    && sed -i "s|security.ubuntu.com|azure.archive.ubuntu.com|g" /etc/apt/sources.list
+
 # Set up dev packages
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
     && apt-get -y install --no-install-recommends \
     bash-completion \
     gdb \
@@ -24,11 +30,7 @@ RUN apt-get update \
     libx11-xcb1 libxcb1 libxcb-render0 libxcb-shm0 libxcb-xfixes0 libxcb-shape0 \
     libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-util1 \
     libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0 \
-    libglu1-mesa libxi6 libsm6 libxrender1 libfontconfig1 \
-    # Clean up
-    && apt-get autoremove -y \
-    && apt-get clean -y \
-    && rm -rf /var/lib/apt/lists/*
+    libglu1-mesa libxi6 libsm6 libxrender1 libfontconfig1
 ENV DEBIAN_FRONTEND=dialog
 
 ### For Windows, uncomment the following lines to install WSLg dependencies and utilize vGPU acceleration
@@ -52,15 +54,16 @@ ENV DEBIAN_FRONTEND=dialog
 # Expose the nvidia driver to allow opengl
 # Dependencies for glvnd and X11.
 ################
-RUN apt-get update \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
     && apt-get install -y -qq --no-install-recommends \
     libglvnd0 \
     libgl1 \
     libglx0 \
     libegl1 \
     libxext6 \
-    libx11-6 \
-    && rm -rf /var/lib/apt/lists/*
+    libx11-6
 
 # Env vars for the nvidia-container-runtime.
 ENV NVIDIA_VISIBLE_DEVICES all
@@ -71,7 +74,9 @@ ENV QT_X11_NO_MITSHM=1
 # ** [Optional] Uncomment this section to install additional packages. **
 #
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
     && apt-get -y install --no-install-recommends \
     ros-${ROS_DISTRO}-foxglove-bridge \
     ros-${ROS_DISTRO}-ros-gz \
@@ -101,11 +106,7 @@ RUN apt-get update \
     libavformat-dev \
     libswscale-dev \
     libx264-dev \
-    libcli11-dev \
-    # Clean up
-    && apt-get autoremove -y \
-    && apt-get clean -y \
-    && rm -rf /var/lib/apt/lists/*
+    libcli11-dev
 ENV DEBIAN_FRONTEND=dialog
 
 # install pip packages
@@ -195,33 +196,24 @@ RUN git clone https://github.com/ohmyzsh/ohmyzsh.git /home/$USERNAME/.oh-my-zsh 
 
 RUN curl -fsSL https://gh.io/copilot-install | bash
 
-# Install rosdep for franka
-RUN  mkdir -p /franka_ros2_ws/src && \
+# Install rosdeps for franka, sciurus17 and openarm (merged into one apt update/rosdep pass)
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    mkdir -p /franka_ros2_ws/src && \
     cd /franka_ros2_ws && \
     git clone https://github.com/omaar97/franka_ros2.git src && \
     vcs import src < src/franka.repos --recursive --skip-existing && \
-    apt update && \
-    rosdep install --from-paths src --ignore-src --rosdistro humble -y && \
-    rm -rf /var/lib/apt/lists/* && \
-    rm -rf /franka_ros2_ws
-
-RUN mkdir -p /sciurus_ros2_ws/src && \
+    mkdir -p /sciurus_ros2_ws/src && \
     cd /sciurus_ros2_ws/src && \
     git clone https://github.com/omaar97/sciurus17_ros.git && \
     cd /sciurus_ros2_ws/src/sciurus17_ros && git checkout humble && cd - && \
     git clone https://github.com/omaar97/sciurus17_description.git && \
     cd /sciurus_ros2_ws/src/sciurus17_description && git checkout humble && cd - && \
-    apt update && cd /sciurus_ros2_ws && \
-    rosdep install --from-paths src --ignore-src --rosdistro humble -y && \
-    rm -rf /var/lib/apt/lists/* && \
-    rm -rf /sciurus_ros2_ws
-
-RUN mkdir -p /openarm_ros2_ws/src && \
+    mkdir -p /openarm_ros2_ws/src && \
     cd /openarm_ros2_ws/src && \
     git clone https://github.com/enactic/openarm_ros2.git && \
     git clone https://github.com/enactic/openarm_description.git && \
     git clone https://github.com/enactic/openarm_can.git && \
-    apt update && cd /openarm_ros2_ws && \
-    rosdep install --from-paths src --ignore-src --rosdistro humble -y && \
-    rm -rf /var/lib/apt/lists/* && \
-    rm -rf /openarm_ros2_ws
+    apt update && \
+    rosdep install --from-paths /franka_ros2_ws/src /sciurus_ros2_ws/src /openarm_ros2_ws/src --ignore-src --rosdistro humble -y && \
+    rm -rf /franka_ros2_ws /sciurus_ros2_ws /openarm_ros2_ws
