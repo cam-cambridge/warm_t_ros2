@@ -45,31 +45,15 @@
         "*.xacro": "xml"
     },
     "python.analysis.extraPaths": [
-        "/workspaces/phantom_ops_ros2/build/virtual_model_controller",
-        "/workspaces/phantom_ops_ros2/build/phantom_ops_retarget",
-        "/workspaces/phantom_ops_ros2/build/panda_ros2_gazebo",
-        "/workspaces/phantom_ops_ros2/build/mujoco_sim",
-        "/workspaces/phantom_ops_ros2/build/mocap4r2cli",
-        "/workspaces/phantom_ops_ros2/build/example_pubsub",
-        "/workspaces/phantom_ops_ros2/build/maniskill_sim",
-        "/workspaces/phantom_ops_ros2/build/gripper_closure",
-        "/workspaces/phantom_ops_ros2/install/local/lib/python3.10/dist-packages",
         "/workspaces/phantom_ops_ros2/install/lib/python3.10/site-packages",
+        "/workspaces/phantom_ops_ros2/install/local/lib/python3.10/dist-packages",
         "/opt/ros/humble/lib/python3.10/site-packages",
         "/opt/ros/humble/local/lib/python3.10/dist-packages"
     ],
     // Autocomplete from ros python packages
     "python.autoComplete.extraPaths": [
-        "/workspaces/phantom_ops_ros2/build/virtual_model_controller",
-        "/workspaces/phantom_ops_ros2/build/phantom_ops_retarget",
-        "/workspaces/phantom_ops_ros2/build/panda_ros2_gazebo",
-        "/workspaces/phantom_ops_ros2/build/mujoco_sim",
-        "/workspaces/phantom_ops_ros2/build/mocap4r2cli",
-        "/workspaces/phantom_ops_ros2/build/example_pubsub",
-        "/workspaces/phantom_ops_ros2/build/maniskill_sim",
-        "/workspaces/phantom_ops_ros2/build/gripper_closure",
-        "/workspaces/phantom_ops_ros2/install/local/lib/python3.10/dist-packages",
         "/workspaces/phantom_ops_ros2/install/lib/python3.10/site-packages",
+        "/workspaces/phantom_ops_ros2/install/local/lib/python3.10/dist-packages",
         "/opt/ros/humble/lib/python3.10/site-packages",
         "/opt/ros/humble/local/lib/python3.10/dist-packages"
     ],

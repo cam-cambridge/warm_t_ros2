@@ -18,12 +18,12 @@ joint_limit_joint_names = [
 	"l_arm_joint7",
 ]
 
-joint_limit_stiffness = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
-joint_limit_offset = [0.4, 0.2, 0.4, 0.2, 0.4, 0.2, 0.4]
+joint_limit_stiffness = [0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001]
+joint_limit_offset = [0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001]
 
 [vm.tether_spring]
-max_force = 1.0
-stiffness = 20.0
+max_force = 2.0
+stiffness = 40.0
 
 [vm.tether_damper]
-damping_factor = 1.0
+damping_factor = 0.8
