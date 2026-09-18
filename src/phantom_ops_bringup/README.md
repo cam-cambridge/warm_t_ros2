@@ -22,6 +22,7 @@ and teleoperation launch files without changing the legacy launch entry points.
 ```bash
 ros2 launch phantom_ops_bringup workflows/phantom_ops_franka.launch.py mocap_source:=optitrack
 ros2 launch phantom_ops_bringup workflows/phantom_ops_franka.launch.py mocap_source:=freemocap
+ros2 launch phantom_ops_bringup workflows/phantom_ops_openarm.launch.py mocap_source:=optitrack
 ros2 launch phantom_ops_bringup workflows/freemocap_franka.launch.py
 ros2 launch phantom_ops_bringup workflows/optitrack_mujoco.launch.py
 ros2 launch phantom_ops_bringup workflows/rosbag_mujoco.launch.py bag:=/path/to/bag

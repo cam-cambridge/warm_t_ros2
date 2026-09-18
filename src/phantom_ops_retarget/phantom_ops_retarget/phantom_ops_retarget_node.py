@@ -212,6 +212,11 @@ class PhantomOpsRetarget(Node):
             self.end_effector_frame_right,
         )
 
+    @staticmethod
+    def _qualify_frame(namespace, link_name: str) -> str:
+        """Prefix a TF frame id with a namespace, unless the namespace is empty (single-body robots)."""
+        return f"{namespace}/{link_name}" if namespace else link_name
+
     def teleop_gate_callback(self, request, response):
         new_state = "opened" if not self.teleop_gate else "closed"
         self.get_logger().info(f"Teleop gate {new_state}.")
@@ -528,7 +533,7 @@ class PhantomOpsRetarget(Node):
             try:
                 transform = self.tf_buffer.lookup_transform(
                     source_frame,
-                    f"{name_space}/{link_name}",
+                    self._qualify_frame(name_space, link_name),
                     rclpy.time.Time(),
                 )
                 pos = Pose(
@@ -575,7 +580,7 @@ class PhantomOpsRetarget(Node):
 
             # transform target point from world frame into segment local frame
             transform = self.tf_buffer.lookup_transform(
-                f"{name_space}/{link_name}", "world", rclpy.time.Time()
+                self._qualify_frame(name_space, link_name), "world", rclpy.time.Time()
             )
             point_stamped = tf2_geometry_msgs.do_transform_point(
                 PointStamped(
