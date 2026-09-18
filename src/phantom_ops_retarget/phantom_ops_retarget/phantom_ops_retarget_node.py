@@ -192,6 +192,13 @@ class PhantomOpsRetarget(Node):
             dtype=float,
         )
 
+        self.max_arm_movement_per_update = (
+            self.declare_parameter("max_arm_movement_per_update", 0.05)
+            .get_parameter_value()
+            .double_value
+        )
+        self._previous_arm_poses = {}
+
     def _get_side_config(self, side: str):
         if side == "left":
             return (
@@ -353,6 +360,33 @@ class PhantomOpsRetarget(Node):
 
         self.marker_pub.publish(marker_array)
 
+    def _check_arm_movement(self, new_poses, side: str) -> bool:
+        """Reject an update if any joint jumped further than the allowed limit since the last accepted frame."""
+        previous_poses = self._previous_arm_poses.get(side)
+        if previous_poses is not None and len(previous_poses) == len(new_poses):
+            max_movement = max(
+                np.linalg.norm(
+                    np.array(
+                        [
+                            new_pose.position.x - prev_pose.position.x,
+                            new_pose.position.y - prev_pose.position.y,
+                            new_pose.position.z - prev_pose.position.z,
+                        ]
+                    )
+                )
+                for new_pose, prev_pose in zip(new_poses, previous_poses)
+            )
+            if max_movement > self.max_arm_movement_per_update:
+                self.get_logger().warn(
+                    f"{side.capitalize()} arm moved suddenly ({max_movement:.3f} m); "
+                    "refusing to publish this update.",
+                    throttle_duration_sec=1,
+                )
+                return False
+
+        self._previous_arm_poses[side] = new_poses
+        return True
+
     def process_one_arm(self, msg: PoseArray, side: str):
         if side == "left":
             arm_pose_indices = self.LEFT_ARM_POSE_INDEX
@@ -410,6 +444,10 @@ class PhantomOpsRetarget(Node):
 
         # scale arm poses
         new_poses = scale_pos(arm_poses, arm_length_scale_factor)
+
+        # reject and skip publishing (including visualization) if the arm moved suddenly
+        if not self._check_arm_movement(new_poses, side):
+            return None
 
         # publish scaled arm poses
         self._publish_pos(new_poses, msg.header, side=side)
@@ -696,6 +734,9 @@ class PhantomOpsRetarget(Node):
 
             # filter, scale and translate arm poses
             new_poses = self.process_one_arm(msg, side=side)
+            if new_poses is None:
+                # sudden movement rejected: skip tether points and visualization for this side
+                continue
             tether_data[side]["processed_arm_poses"] = new_poses
             # sample 10 tether points along each arm and publish as target
             arm_poses = new_poses[:-3]  # without the hand
