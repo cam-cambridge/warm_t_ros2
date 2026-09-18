@@ -46,8 +46,8 @@ repositories:
 
   openarm_ros2:
     type: git
-    url: https://github.com/enactic/openarm_ros2.git
-    version: main
+    url: https://github.com/cam-cambridge/openarm_ros2.git
+    version: omar/torque_control
 
   openarm_description:
     type: git
