@@ -422,7 +422,7 @@ class FreeMoCapAdaptor(Node):
                         message_count += 1
                         if isinstance(payload, dict):
                             message_type = payload.get("message_type", "unknown")
-                            self.get_logger().info(
+                            self.get_logger().debug(
                                 f"WebSocket message #{message_count}: type={message_type}, keys={list(payload.keys())}"
                             )
                             if message_type == "frontend_payload":
@@ -433,21 +433,55 @@ class FreeMoCapAdaptor(Node):
                                 reply_msg = {
                                     "frameNumber": frame_number,
                                 }
-                                self.get_logger().info(
+                                self.get_logger().debug(
                                     f"Replying to frame {frame_number} with: {reply_msg}"
                                 )
                                 ws.send(json.dumps(reply_msg))
-
-                                # print(type(payload), payload)
-                                # self.get_logger().info(str(payload))
-                                # self.publish_landmarks(payload["keypoints_raw"])
                         else:
-                            self.get_logger().info(
+                            self.get_logger().debug(
                                 f"WebSocket message #{message_count}: non-JSON payload ({len(message_text)} chars)"
                             )
                             try:
                                 parsed_message = parse_keypoints_message(binary_payload)
-                                self.get_logger().info(str(parsed_message))
+                                self.get_logger().debug(str(parsed_message))
+                                frame_number = parsed_message.frame_number
+                                self.get_logger().debug(
+                                    f"Parsed frame number: {frame_number}"
+                                )
+                                blocks = parsed_message.blocks
+                                self.get_logger().debug(f"Parsed blocks: {blocks}")
+                                for block in blocks:
+                                    tracker_id = block.tracker_id
+                                    self.get_logger().debug(
+                                        f"Parsed tracker_id: {tracker_id}"
+                                    )
+                                    if tracker_id == "skeleton3d":
+                                        keypoints = {
+                                            point_name: {
+                                                "x": block.interleaved[
+                                                    index * (block.dims + 1)
+                                                ],
+                                                "y": block.interleaved[
+                                                    index * (block.dims + 1) + 1
+                                                ],
+                                                "z": block.interleaved[
+                                                    index * (block.dims + 1) + 2
+                                                ],
+                                            }
+                                            for index, point_name in enumerate(
+                                                block.point_names or []
+                                            )
+                                        }
+                                        self.get_logger().debug(
+                                            f"Parsed keypoints for skeleton3d: {keypoints}"
+                                        )
+                                        point_names = block.point_names
+                                        self.get_logger().debug(
+                                            f"Parsed point names for skeleton3d: {point_names}"
+                                        )
+
+                                        self.publish_landmarks(keypoints, point_names)
+
                             except:
                                 pass
 
@@ -465,7 +499,7 @@ class FreeMoCapAdaptor(Node):
                                     )
                                     schema_seen = True
 
-                        self.get_logger().info(
+                        self.get_logger().debug(
                             f"Received FreeMoCap websocket message ({len(message_text)} chars)"
                         )
             except (
@@ -485,18 +519,36 @@ class FreeMoCapAdaptor(Node):
             self._ws_thread.join(timeout=3.0)
         return super().destroy_node()
 
-    def publish_landmarks(self, keypoints_raw):
+    def publish_landmarks(self, keypoints_raw, point_names):
         landmarks_data = []
+        current_name_aliases = {
+            "LEFT_WRIST": "left_hand_wrist",
+            "RIGHT_WRIST": "right_hand_wrist",
+        }
 
         for mediapipe_landmark_name in MEDIAPIPE_ESSENTIAL_POSE_LANDMARKS:
             freemocap_keypoint_name = next(
                 (
-                    k
-                    for k, v in KEYPOINT_NAME_TO_MIDEAPIPE_KEYPOINT_INDEX.items()
-                    if v == mediapipe_landmark_name
+                    keypoint_name
+                    for keypoint_name in point_names or []
+                    if keypoint_name.upper() == mediapipe_landmark_name
                 ),
                 None,
             )
+            if freemocap_keypoint_name is None:
+                freemocap_keypoint_name = current_name_aliases.get(
+                    mediapipe_landmark_name
+                )
+            if freemocap_keypoint_name is None:
+                freemocap_keypoint_name = next(
+                    (
+                        keypoint_name
+                        for keypoint_name, mapped_name in KEYPOINT_NAME_TO_MIDEAPIPE_KEYPOINT_INDEX.items()
+                        if mapped_name == mediapipe_landmark_name
+                        and keypoint_name in keypoints_raw
+                    ),
+                    None,
+                )
             if freemocap_keypoint_name is None:
                 self.get_logger().warn(
                     f"No FreeMoCap keypoint found for MediaPipe landmark {mediapipe_landmark_name}"
@@ -601,7 +653,10 @@ class FreeMoCapAdaptor(Node):
             )
 
         finger_poses = []
-        for finger_keypoint_name in ["right_hand_thumb4", "right_hand_forefinger4"]:
+        for finger_keypoint_name in [
+            "right_hand_thumb_tip",
+            "right_hand_index_finger_tip",
+        ]:
             finger_keypoint_data = keypoints_raw.get(finger_keypoint_name)
             if finger_keypoint_data is not None:
                 finger_poses.append(
