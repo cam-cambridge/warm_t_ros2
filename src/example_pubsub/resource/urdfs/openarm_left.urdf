@@ -6,19 +6,10 @@
 <robot name="openarm_v20">
     <link name="world"/>
     <link name="openarm_body_link0">
-        <visual name="openarm_body_link0_visual">
-            <origin rpy="0.0 0.0 0.0" xyz="0.0 0.0 0.0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/body/visual/body_link0.dae" scale="0.001 0.001 0.001"/>
-            </geometry>
-            <material name="openarm_body_link0_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_body_link0_collision">
             <origin rpy="0.0 0.0 0.0" xyz="0.0 0.0 0.0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/body/collision/body_link0_symp.stl" scale="0.001 0.001 0.001"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/body/collision/body_link0_symp.stl" scale="0.001 0.001 0.001"/>
             </geometry>
         </collision>
         <inertial>
@@ -33,19 +24,10 @@
         <child link="openarm_body_link0"/>
     </joint>
     <link name="openarm_left_base_link">
-        <visual name="openarm_left_base_link_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/base_link.dae" scale="1 -1 1"/>
-            </geometry>
-            <material name="openarm_left_base_link_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_base_link_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/base_link.stl" scale="1 -1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/base_link.stl" scale="1 -1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -60,19 +42,10 @@
         <child link="openarm_left_base_link"/>
     </joint>
     <link name="openarm_left_link1">
-        <visual name="openarm_left_link1_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link1.dae" scale="1 -1 1"/>
-            </geometry>
-            <material name="openarm_left_link1_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_link1_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link1.stl" scale="1 -1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link1.stl" scale="1 -1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -89,19 +62,10 @@
         <limit effort="40" lower="-3.4907" upper="1.3963" velocity="16.755"/>
     </joint>
     <link name="openarm_left_link2">
-        <visual name="openarm_left_link2_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link2.dae" scale="1 -1 1"/>
-            </geometry>
-            <material name="openarm_left_link2_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_link2_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link2.stl" scale="1 -1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link2.stl" scale="1 -1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -118,19 +82,10 @@
         <limit effort="40" lower="-3.3161" upper="0.17453" velocity="16.755"/>
     </joint>
     <link name="openarm_left_link3">
-        <visual name="openarm_left_link3_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link3.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_left_link3_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_link3_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link3.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link3.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -147,19 +102,10 @@
         <limit effort="27" lower="-1.5708" upper="1.5708" velocity="5.4454"/>
     </joint>
     <link name="openarm_left_link4">
-        <visual name="openarm_left_link4_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link4.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_left_link4_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_link4_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link4.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link4.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -176,19 +122,10 @@
         <limit effort="27" lower="0" upper="2.4435" velocity="5.4454"/>
     </joint>
     <link name="openarm_left_link5">
-        <visual name="openarm_left_link5_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link5.dae" scale="1 -1 1"/>
-            </geometry>
-            <material name="openarm_left_link5_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_link5_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link5.stl" scale="1 -1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link5.stl" scale="1 -1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -205,19 +142,10 @@
         <limit effort="7" lower="-1.5708" upper="1.5708" velocity="20.944"/>
     </joint>
     <link name="openarm_left_link6">
-        <visual name="openarm_left_link6_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link6.dae" scale="1 -1 1"/>
-            </geometry>
-            <material name="openarm_left_link6_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_link6_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link6.stl" scale="1 -1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link6.stl" scale="1 -1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -242,19 +170,10 @@
     </joint>
     <!-- The base link is emitted inline because its naming and frame-shift behavior differ from the finger links. -->
     <link name="openarm_left_ee_base_link">
-        <visual name="openarm_left_ee_base_link_visual">
-            <origin rpy="0.0 -0.0 0.0" xyz="0.0205 -0.0 0.0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/visual/ee_base_link.dae" scale="1 -1 1"/>
-            </geometry>
-            <material name="openarm_left_ee_base_link_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_ee_base_link_collision">
             <origin rpy="0.0 -0.0 0.0" xyz="0.0205 -0.0 0.0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/collision/ee_base_link.stl" scale="1 -1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/end_effector/collision/ee_base_link.stl" scale="1 -1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -264,19 +183,10 @@
         </inertial>
     </link>
     <link name="openarm_left_ee_link1">
-        <visual name="openarm_left_ee_link1_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/visual/finger_inner.dae" scale="1 -1 1"/>
-            </geometry>
-            <material name="openarm_left_ee_link1_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_ee_link1_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/collision/finger_inner.stl" scale="1 -1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/end_effector/collision/finger_inner.stl" scale="1 -1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -286,19 +196,10 @@
         </inertial>
     </link>
     <link name="openarm_left_ee_link2">
-        <visual name="openarm_left_ee_link2_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/visual/finger_outer.dae" scale="1 -1 1"/>
-            </geometry>
-            <material name="openarm_left_ee_link2_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_left_ee_link2_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/collision/finger_outer.stl" scale="1 -1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/end_effector/collision/finger_outer.stl" scale="1 -1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -322,19 +223,10 @@
         <limit effort="7" lower="0" upper="0.7854" velocity="5"/>
     </joint>
     <link name="openarm_right_base_link">
-        <visual name="openarm_right_base_link_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/base_link.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_base_link_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_base_link_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/base_link.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/base_link.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -349,19 +241,10 @@
         <child link="openarm_right_base_link"/>
     </joint>
     <link name="openarm_right_link1">
-        <visual name="openarm_right_link1_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link1.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_link1_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_link1_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link1.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link1.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -378,19 +261,10 @@
         <limit effort="40" lower="-1.3963" upper="3.4907" velocity="16.755"/>
     </joint>
     <link name="openarm_right_link2">
-        <visual name="openarm_right_link2_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link2.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_link2_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_link2_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link2.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link2.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -407,19 +281,10 @@
         <limit effort="40" lower="-0.17453" upper="3.3161" velocity="16.755"/>
     </joint>
     <link name="openarm_right_link3">
-        <visual name="openarm_right_link3_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link3.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_link3_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_link3_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link3.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link3.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -436,19 +301,10 @@
         <limit effort="27" lower="-1.5708" upper="1.5708" velocity="5.4454"/>
     </joint>
     <link name="openarm_right_link4">
-        <visual name="openarm_right_link4_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link4.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_link4_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_link4_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link4.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link4.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -465,19 +321,10 @@
         <limit effort="27" lower="0" upper="2.4435" velocity="5.4454"/>
     </joint>
     <link name="openarm_right_link5">
-        <visual name="openarm_right_link5_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link5.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_link5_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_link5_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link5.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link5.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -494,19 +341,10 @@
         <limit effort="7" lower="-1.5708" upper="1.5708" velocity="20.944"/>
     </joint>
     <link name="openarm_right_link6">
-        <visual name="openarm_right_link6_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/visual/link6.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_link6_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_link6_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/arm/collision/link6.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/arm/collision/link6.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -531,19 +369,10 @@
     </joint>
     <!-- The base link is emitted inline because its naming and frame-shift behavior differ from the finger links. -->
     <link name="openarm_right_ee_base_link">
-        <visual name="openarm_right_ee_base_link_visual">
-            <origin rpy="0.0 -0.0 0.0" xyz="0.0205 0.0 0.0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/visual/ee_base_link.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_ee_base_link_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_ee_base_link_collision">
             <origin rpy="0.0 -0.0 0.0" xyz="0.0205 0.0 0.0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/collision/ee_base_link.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/end_effector/collision/ee_base_link.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -553,19 +382,10 @@
         </inertial>
     </link>
     <link name="openarm_right_ee_link1">
-        <visual name="openarm_right_ee_link1_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/visual/finger_inner.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_ee_link1_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_ee_link1_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/collision/finger_inner.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/end_effector/collision/finger_inner.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -575,19 +395,10 @@
         </inertial>
     </link>
     <link name="openarm_right_ee_link2">
-        <visual name="openarm_right_ee_link2_visual">
-            <origin rpy="0 0 0" xyz="0 0 0"/>
-            <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/visual/finger_outer.dae" scale="1 1 1"/>
-            </geometry>
-            <material name="openarm_right_ee_link2_material">
-                <color rgba="0.752941176470588 0.752941176470588 0.752941176470588 1"/>
-            </material>
-        </visual>
         <collision name="openarm_right_ee_link2_collision">
             <origin rpy="0 0 0" xyz="0 0 0"/>
             <geometry>
-                <mesh filename="/workspaces/phantom_ops_ros2/src/example_pubsub/resource/meshes/openarm/end_effector/collision/finger_outer.stl" scale="1 1 1"/>
+                <mesh filename="/workspaces/phantom_ops_ros2/src/openarm_description/assets/robot/openarm_v2.0/meshes/end_effector/collision/finger_outer.stl" scale="1 1 1"/>
             </geometry>
         </collision>
         <inertial>
@@ -610,260 +421,5 @@
         <axis xyz="1 0 0"/>
         <limit effort="7" lower="-0.7854" upper="0" velocity="5"/>
     </joint>
-    <ros2_control name="openarm_left_hardware_interface" type="system">
-        <hardware>
-            <param name="arm_type">v20</param>
-            <plugin>mock_components/GenericSystem</plugin>
-            <param name="fake_sensor_commands">False</param>
-            <param name="state_following_offset">0.0</param>
-        </hardware>
-        <joint name="openarm_left_joint1">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_left_joint2">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_left_joint3">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_left_joint4">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_left_joint5">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_left_joint6">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_left_joint7">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_left_finger_joint1">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <!-- <joint name="openarm_${left_arm_prefix}finger_joint2">
-        <param name="mimic">openarm_${left_arm_prefix}finger_joint1</param>
-        <param name="multiplier">${left_finger_mimic_multiplier}</param>
-        <command_interface name="position"/>
-        <state_interface name="position">
-          <param name="initial_value">0.0</param>
-        </state_interface>
-      </joint> -->
-    </ros2_control>
-    <ros2_control name="openarm_right_hardware_interface" type="system">
-        <hardware>
-            <param name="arm_type">v20</param>
-            <plugin>mock_components/GenericSystem</plugin>
-            <param name="fake_sensor_commands">False</param>
-            <param name="state_following_offset">0.0</param>
-        </hardware>
-        <joint name="openarm_right_joint1">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_right_joint2">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_right_joint3">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_right_joint4">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_right_joint5">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_right_joint6">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_right_joint7">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <joint name="openarm_right_finger_joint1">
-            <command_interface name="position"/>
-            <command_interface name="velocity"/>
-            <command_interface name="effort"/>
-            <state_interface name="position">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="velocity">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-            <state_interface name="effort">
-                <param name="initial_value">0.0</param>
-            </state_interface>
-        </joint>
-        <!-- <joint name="openarm_${right_arm_prefix}finger_joint2">
-        <param name="mimic">openarm_${right_arm_prefix}finger_joint1</param>
-        <param name="multiplier">${right_finger_mimic_multiplier}</param>
-        <command_interface name="position"/>
-        <state_interface name="position">
-          <param name="initial_value">0.0</param>
-        </state_interface>
-      </joint> -->
-    </ros2_control>
+
 </robot>

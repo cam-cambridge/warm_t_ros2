@@ -275,7 +275,13 @@ class PhantomOpsRetarget(Node):
                 self.end_effector_frame_left = "l_gripperA_link"
             if not self.end_effector_frame_right:
                 self.end_effector_frame_right = "r_gripperA_link"
-        else:
+
+        if (
+            not self.link_names_left
+            or not self.link_names_right
+            or not self.end_effector_frame_left
+            or not self.end_effector_frame_right
+        ):
             self.get_logger().error(
                 "URDF does not contain expected link names; retargeting does not work."
             )

@@ -568,11 +568,11 @@ class FreeMoCapAdaptor(Node):
                             "data": freemocap_keypoint_data,
                         }
                     )
-                    self.get_logger().info(
+                    self.get_logger().debug(
                         f"MediaPipe landmark {mediapipe_landmark_name} mapped to FreeMoCap keypoint {freemocap_keypoint_name} with data: {freemocap_keypoint_data}"
                     )
         if len(landmarks_data) == len(MEDIAPIPE_ESSENTIAL_POSE_LANDMARKS):
-            self.get_logger().info(
+            self.get_logger().debug(
                 f"Successfully mapped all {len(landmarks_data)} essential MediaPipe landmarks to FreeMoCap keypoints. Publishing data.",
                 throttle_duration_sec=1.0,
             )

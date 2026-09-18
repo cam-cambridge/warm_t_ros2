@@ -9,11 +9,11 @@ from phantom_ops_bringup.launch_utils import include_launch
 
 # OpenArm v2.0 bimanual link chain (base -> tip) for each arm, used for arm-length/FK sampling.
 _OPENARM_V20_LEFT_LINKS = (
-    "openarm_left_base_link openarm_left_link1 openarm_left_link2 openarm_left_link3 "
+    "openarm_body_link0 openarm_left_base_link openarm_left_link1 openarm_left_link2 openarm_left_link3 "
     "openarm_left_link4 openarm_left_link5 openarm_left_link6 openarm_left_ee_base_link"
 )
 _OPENARM_V20_RIGHT_LINKS = (
-    "openarm_right_base_link openarm_right_link1 openarm_right_link2 openarm_right_link3 "
+    "openarm_body_link0 openarm_right_base_link openarm_right_link1 openarm_right_link2 openarm_right_link3 "
     "openarm_right_link4 openarm_right_link5 openarm_right_link6 openarm_right_ee_base_link"
 )
 
