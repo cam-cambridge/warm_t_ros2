@@ -1,20 +1,39 @@
-"""Run OptiTrack-driven retargeting against two Franka robots."""
+"""Run OptiTrack- or FreeMoCap-driven retargeting against two Franka robots."""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 from phantom_ops_bringup.launch_utils import include_launch
 
 
 def generate_launch_description():
+    mocap_source = LaunchConfiguration("mocap_source")
+    human_bag = LaunchConfiguration("human_bag")
+    # human_bag doubles as a rosbag path; if it exists on disk, replay it instead of a live adapter.
+    human_bag_exists = PythonExpression(
+        ["__import__('os').path.exists('", human_bag, "')"]
+    )
+    is_optitrack = PythonExpression(
+        ["'", mocap_source, "' == 'optitrack' and not (", human_bag_exists, ")"]
+    )
+    is_freemocap = PythonExpression(
+        ["'", mocap_source, "' == 'freemocap' and not (", human_bag_exists, ")"]
+    )
+
     return LaunchDescription(
         [
             DeclareLaunchArgument(
+                "mocap_source",
+                default_value="optitrack",
+                description="Live human motion-capture source: 'optitrack' or 'freemocap'. Ignored if human_bag exists on disk.",
+            ),
+            DeclareLaunchArgument(
                 "human_bag",
-                default_value="data/opti_upper_body_test_1",
-                description="Path to the OptiTrack human-pose rosbag.",
+                default_value="path/not/exist",
+                description="Path to a human-pose rosbag. If this path exists on disk, it is replayed instead of a live mocap_source adapter.",
             ),
             DeclareLaunchArgument("loop", default_value="true"),
             DeclareLaunchArgument("rate", default_value="1.0"),
@@ -31,7 +50,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "human_topics",
                 default_value="/rigid_bodies",
-                description="Whitespace-separated human-bag topics to replay.",
+                description="Whitespace-separated human-bag topics to replay (only used when human_bag exists on disk).",
             ),
             include_launch(
                 "phantom_ops_bringup",
@@ -43,6 +62,7 @@ def generate_launch_description():
                     "topics": LaunchConfiguration("human_topics"),
                     "publish_clock": LaunchConfiguration("publish_clock"),
                 },
+                condition=IfCondition(human_bag_exists),
             ),
             DeclareLaunchArgument("robot1_ip", default_value="172.16.0.3"),
             DeclareLaunchArgument("robot2_ip", default_value="172.16.0.4"),
@@ -50,6 +70,12 @@ def generate_launch_description():
             include_launch(
                 "phantom_ops_bringup",
                 "launch/components/human_pose/optitrack.launch.py",
+                condition=IfCondition(is_optitrack),
+            ),
+            include_launch(
+                "phantom_ops_bringup",
+                "launch/components/human_pose/freemocap.launch.py",
+                condition=IfCondition(is_freemocap),
             ),
             include_launch(
                 "phantom_ops_bringup",
