@@ -7,7 +7,6 @@
     <license>Apache-2.0</license>
 
     <buildtool_depend>ament_cmake</buildtool_depend>
-    <buildtool_depend>ament_python</buildtool_depend>
 
     <depend>rclpy</depend>
     <depend>std_msgs</depend>
@@ -16,7 +15,7 @@
     <depend>mocap4r2_msgs</depend>
     <depend>std_srvs</depend>
 
-    <test_depend>pytest</test_depend>
+    <test_depend>python3-pytest</test_depend>
 
     <export>
         <build_type>ament_python</build_type>

@@ -7,8 +7,6 @@
     <maintainer email="you@example.com">Your Name</maintainer>
     <license>Apache License 2.0</license>
 
-    <buildtool_depend>ament_python</buildtool_depend>
-
     <exec_depend>ament_index_python</exec_depend>
     <exec_depend>example_pubsub</exec_depend>
     <exec_depend>franka_bringup</exec_depend>
