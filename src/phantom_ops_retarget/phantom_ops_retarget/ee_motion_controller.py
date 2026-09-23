@@ -518,7 +518,7 @@ class EEMotionController(Node):
         self.robot2_arm_tether_target_pub.publish(marker_array)
         gripper_msg = Float64()
 
-        gripper_msg.data = gripper_command
+        gripper_msg.data = gripper_command * 1.3
         self.gripper_command_pub.publish(gripper_msg)
         if self.autonomy_gate_enabled:
             self.right_arm_tethering_point_pub.publish(tether_msg)

@@ -326,9 +326,7 @@ class LerobotRolloutNode(Node):
         slerp = Slerp([0.0, 1.0], quat_keyframes)
 
         num_points = 10
-        gripper_target = (
-            self.last_state["gripper"] if self.last_state is not None else 0.0
-        )
+        gripper_target = 0.08
         self.picked_trajectory_waypoints = []
         self.picked_trajectory_grippers = []
         for i in range(num_points):

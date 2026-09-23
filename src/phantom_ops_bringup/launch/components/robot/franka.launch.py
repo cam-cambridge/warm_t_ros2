@@ -114,6 +114,7 @@ def generate_launch_description():
     robot1_ip = LaunchConfiguration("robot1_ip")
     robot2_ip = LaunchConfiguration("robot2_ip")
     use_fake_hardware = LaunchConfiguration("use_fake_hardware")
+    command_cooldown_seconds = LaunchConfiguration("command_cooldown_seconds")
 
     common_arguments = {
         "arm_id": "fr3",
@@ -157,11 +158,21 @@ def generate_launch_description():
                 default_value="false",
                 description="Run Franka hardware stacks against fake hardware.",
             ),
+            DeclareLaunchArgument(
+                "command_cooldown_seconds",
+                default_value="1.0",
+                description="Cooldown between gripper Modbus writes.",
+            ),
             Node(
                 package="gripper_closure",
                 executable="gripper_controller",
                 name="gripper_controller",
                 output="screen",
+                parameters=[
+                    {
+                        "command_cooldown_seconds": command_cooldown_seconds,
+                    }
+                ],
             ),
             Node(
                 package="robot_state_publisher",

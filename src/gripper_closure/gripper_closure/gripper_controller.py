@@ -14,6 +14,11 @@ class RobotiqModbusController(Node):
         self.usb_port = "/dev/ttyUSB0"
         self.slave_id = 9
         self.width_limit = 0.140  # Robotiq 2F-140 max width is 14cm
+        self.command_cooldown_seconds = (
+            self.declare_parameter("command_cooldown_seconds", 0.1)
+            .get_parameter_value()
+            .double_value
+        )
         self.last_width = 0.0
 
         # --- Modbus Connection ---
@@ -59,6 +64,9 @@ class RobotiqModbusController(Node):
         self.listener_callback(
             msg
         )  # Open gripper to 20cm to ensure it's fully open after calibration
+
+        self.last_width_time = self.get_clock().now()
+        self.last_width = 0.2
 
     def publish_gripper_state(self):
         try:
@@ -114,9 +122,19 @@ class RobotiqModbusController(Node):
         registers = [0x0900, mapped_position, 0xFF7F]
 
         try:
-            self.client.write_registers(1000, registers, device_id=self.slave_id)
-            # Only update last_width if the write was successful
-            self.last_width = target_width
+            if target_width != self.last_width:
+                if (
+                    self.get_clock().now() - self.last_width_time
+                    < rclpy.duration.Duration(seconds=self.command_cooldown_seconds)
+                ):
+                    return
+
+                self.client.write_registers(1000, registers, device_id=self.slave_id)
+
+                # Only update last_width if the write was successful
+                self.last_width = target_width
+                self.last_width_time = self.get_clock().now()
+
         except Exception as e:
             self.get_logger().warn(f"Modbus write failed: {e}")
 
