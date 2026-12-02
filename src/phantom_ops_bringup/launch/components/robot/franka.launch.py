@@ -32,7 +32,7 @@ def generate_launch_description_for_one_side(
     with open(urdf_path, "r") as f:
         urdf = f.read()
 
-    torque_command_topic = f"/{namespace}/julia_torque_controller/external_torques"
+    torque_command_topic = f"/{namespace}/torque_subscriber_controller/external_torques"
     vmc_ns = f"vmc{namespace[-1]}"
     arm_side = "left" if namespace == "robot1" else "right"
     arm_ns = "left_arm" if namespace == "robot1" else "right_arm"

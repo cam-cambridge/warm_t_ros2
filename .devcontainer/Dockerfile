@@ -202,7 +202,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     mkdir -p /franka_ros2_ws/src && \
     cd /franka_ros2_ws && \
     git clone https://github.com/omaar97/franka_ros2.git src && \
-    vcs import src < src/franka.repos --recursive --skip-existing && \
+    vcs import . < dependency.repos --recursive --skip-existing && \
     mkdir -p /sciurus_ros2_ws/src && \
     cd /sciurus_ros2_ws/src && \
     git clone https://github.com/omaar97/sciurus17_ros.git && \
