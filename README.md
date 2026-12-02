@@ -81,10 +81,65 @@ adjust it to your checkout's `src/mujoco_menagerie/franka_fr3/scene.xml` before
 running. The bag must contain the landmark data expected by the retargeting
 pipeline.
 
-For live OptiTrack or FreeMoCap workflows, robot-specific launch files and
-additional options, see the [bringup guide](src/phantom_ops_bringup/README.md).
-Review the robot addresses, controller settings, tracking configuration and
-safety procedures for your setup before enabling physical hardware.
+### Franka with WARM-T
+
+From the workspace root, start the Franka retargeting workflow with live
+OptiTrack (the default) or FreeMoCap motion capture:
+
+```bash
+ros2 launch phantom_ops_bringup workflows/phantom_ops_franka.launch.py
+ros2 launch phantom_ops_bringup workflows/phantom_ops_franka.launch.py mocap_source:=freemocap
+```
+
+To replay the included upper-body motion-capture bag instead of using a live
+pose source:
+
+```bash
+ros2 launch phantom_ops_bringup workflows/phantom_ops_franka.launch.py human_bag:=data/opti_upper_body_test_1
+```
+
+This workflow brings up two physical Franka FR3 robots by default, using
+`172.16.0.3` and `172.16.0.4`. Verify the robot IPs, workspace calibration,
+and hardware safety before launching; override the addresses with
+`robot1_ip:=... robot2_ip:=...` if needed.
+
+For the standalone Franka torque-subscriber controller example, use the
+Franka configuration in this workspace:
+
+```bash
+ros2 launch franka_bringup example.launch.py controller_names:=torque_subscriber_controller robot_config_file:=./src/example_pubsub/resource/configs/franka.config.yaml
+```
+
+The config file contains the robot address and namespace; check that it
+matches your hardware before starting the controller.
+
+### Foxglove visualization and control
+
+With the WARM-T workflow running, start the Foxglove bridge in another
+workspace terminal:
+
+```bash
+ros2 run foxglove_bridge foxglove_bridge --ros-args -p port:=8765
+```
+
+In Foxglove, connect to `ws://localhost:8765` and open the
+[WARM-T Foxglove layout](WARM-T_Foxglove_Layout.json). The layout includes
+visualization and control panels. If Foxglove is running on another machine,
+connect to the ROS host's address instead of `localhost`.
+
+Other supported workflows include:
+
+```bash
+ros2 launch phantom_ops_bringup workflows/phantom_ops_openarm.launch.py mocap_source:=optitrack
+ros2 launch phantom_ops_bringup workflows/freemocap_franka.launch.py
+ros2 launch phantom_ops_bringup workflows/optitrack_mujoco.launch.py
+ros2 launch phantom_ops_bringup workflows/rosbag_mujoco.launch.py bag:=/path/to/bag
+```
+
+For standalone launch components, see the
+[bringup guide](src/phantom_ops_bringup/README.md). Review robot addresses,
+controller settings, tracking configuration, and safety procedures for your
+setup before enabling physical hardware.
 
 ## Repository structure
 
