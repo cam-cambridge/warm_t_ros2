@@ -12,6 +12,7 @@ import zmq
 from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
 from nav_msgs.msg import Path
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from scipy.spatial.transform import Rotation, Slerp
 from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import Float64, Header
@@ -87,7 +88,7 @@ class LerobotRolloutNode(Node):
             PoseStamped,
             "/robot2/franka_robot_state_broadcaster/current_pose",
             self.pose_callback,
-            10,
+            QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT),
         )
         self.pose_buffer = deque(maxlen=100)
 

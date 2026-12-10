@@ -8,7 +8,7 @@ import tf2_ros
 from geometry_msgs.msg import Point, PointStamped, Pose, PoseArray, PoseStamped
 from nav_msgs.msg import Path
 from rclpy.node import Node
-from rclpy.qos import QoSProfile
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from std_msgs.msg import Float64, Float64MultiArray, Header
@@ -150,7 +150,7 @@ class EEMotionController(Node):
             PoseStamped,
             f"/{self.robot_ns}/franka_robot_state_broadcaster/current_pose",
             self.current_pose_callback,
-            qos,
+            QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT),
         )
         self.current_pose = None
 

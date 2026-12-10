@@ -296,7 +296,8 @@ function f_control(cache, t, args, dt)
     global counter
 
     new_target = read_ros_message_data(data_from_ros_fcontrol.fields.targets)
-    l = length(new_target)
+    # Messages may carry trailing non-point values (e.g. timestamps); only use whole xyz triples
+    l = 3 * (length(new_target) ÷ 3)
 
     # print("Received new target from ROS: ", new_target, "\n")
     for i in 1:Int(l/3)

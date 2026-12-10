@@ -139,6 +139,7 @@ def generate_launch_description():
                     "robot1_ip": LaunchConfiguration("robot1_ip"),
                     "robot2_ip": LaunchConfiguration("robot2_ip"),
                     "use_fake_hardware": LaunchConfiguration("use_fake_hardware"),
+                    "use_diagnostic_torque": "false",
                     "command_cooldown_seconds": "2.0",
                 },
             ),
