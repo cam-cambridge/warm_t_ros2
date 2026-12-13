@@ -8,7 +8,7 @@ import tf2_ros
 from geometry_msgs.msg import Point, PointStamped, Pose, PoseArray, PoseStamped
 from nav_msgs.msg import Path
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import QoSProfile
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from std_msgs.msg import Float64, Float64MultiArray, Header
@@ -95,7 +95,49 @@ class EEMotionController(Node):
 
         qos = QoSProfile(depth=10)
 
-        self.robot_ns = "robot2"
+        self.robot_ns = (
+            self.declare_parameter("robot_ns", "robot2")
+            .get_parameter_value()
+            .string_value
+        )
+        tether_link_param = (
+            self.declare_parameter("tether_link_frame", "")
+            .get_parameter_value()
+            .string_value
+        )
+        self.tether_lever_distance = (
+            self.declare_parameter("eef_tether_point_lever_distance", 0.3)
+            .get_parameter_value()
+            .double_value
+        )
+        self.tether_link_z_from_link8 = (
+            self.declare_parameter("tether_link_z_from_link8", 0.117)
+            .get_parameter_value()
+            .double_value
+        )
+        self.min_target_z = (
+            self.declare_parameter("min_target_z", 0.0)
+            .get_parameter_value()
+            .double_value
+        )
+
+        self.base_frame = f"{self.robot_ns}/base"
+        self.tether_link_frame = (
+            tether_link_param
+            if tether_link_param
+            else f"{self.robot_ns}/fr3_tether_link"
+        )
+        # Last 3 robot tether points expressed in fr3_tether_link frame
+        # (matching phantom_ops_retarget_node and mcap_to_lerobot.py):
+        #   p0: fr3_link8 origin -> (0, 0, -0.117)
+        #   p1: (-0.3, 0, 0.1) in robotiq_140_robotiq_arg2f_base_link -> (-0.3, 0, 0)
+        #   p2: (+0.3, 0, 0.1) in robotiq_140_robotiq_arg2f_base_link -> (+0.3, 0, 0)
+        self.tether_point_offsets = [
+            (0.0, 0.0, -self.tether_link_z_from_link8),
+            (-self.tether_lever_distance, 0.0, 0.0),
+            (self.tether_lever_distance, 0.0, 0.0),
+        ]
+
         arm_mapping = {
             "robot1": "left_arm",
             "robot2": "right_arm",
@@ -146,25 +188,18 @@ class EEMotionController(Node):
         self.prev_pose_time = None
         self.latest_target_trajectory = None
 
-        self.current_pose_sub = self.create_subscription(
-            PoseStamped,
-            f"/{self.robot_ns}/franka_robot_state_broadcaster/current_pose",
-            self.current_pose_callback,
-            QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT),
-        )
         self.current_pose = None
+
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
         # Control loop timer
         self.control_loop_timer = self.create_timer(0.1, self.control_loop)
 
-        self.robot_ns = "robot2"
-        self.end_effector_frame = f"{self.robot_ns}/robotiq_140_robotiq_arg2f_base_link"
-        self.end_effector_z_offset = 0.23  # distance from end effector frame to the tether point in the z direction
-        self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.get_logger().info(
             "Autonomy gate initialized: enabled=false "
-            "(service: ee_motion_controller/set_autonomy_gate)"
+            "(service: ee_motion_controller/set_autonomy_gate), "
+            f"base_frame={self.base_frame}, tether_link_frame={self.tether_link_frame}"
         )
 
     def set_autonomy_gate_callback(self, request, response):
@@ -236,7 +271,7 @@ class EEMotionController(Node):
             self.get_logger().warn(response.message)
             return response
 
-            tether_marker_array.markers = tether_markers
+        tether_marker_array.markers = tether_markers
         self.right_arm_tethering_point_pub.publish(tether_msg)
         self.right_arm_tethering_point_vis_pub.publish(tether_marker_array)
 
@@ -248,24 +283,73 @@ class EEMotionController(Node):
         self.get_logger().info(response.message)
         return response
 
-    def current_pose_callback(self, msg):
+    def _update_current_pose_from_tf(self) -> bool:
+        try:
+            transform = self.tf_buffer.lookup_transform(
+                self.base_frame,
+                self.tether_link_frame,
+                Time(),
+            )
+        except Exception as exc:
+            self.get_logger().warn(
+                f"TF lookup failed ({self.base_frame} -> {self.tether_link_frame}): {exc}",
+                throttle_duration_sec=1.0,
+            )
+            return False
+
         now = self.get_clock().now()
+        pose_msg = PoseStamped()
+        pose_msg.header.frame_id = self.base_frame
+        pose_msg.header.stamp = now.to_msg()
+        pose_msg.pose.position.x = transform.transform.translation.x
+        pose_msg.pose.position.y = transform.transform.translation.y
+        pose_msg.pose.position.z = transform.transform.translation.z
+        pose_msg.pose.orientation.x = transform.transform.rotation.x
+        pose_msg.pose.orientation.y = transform.transform.rotation.y
+        pose_msg.pose.orientation.z = transform.transform.rotation.z
+        pose_msg.pose.orientation.w = transform.transform.rotation.w
+
         if self.prev_pose_for_speed is not None and self.prev_pose_time is not None:
             dt = (now - self.prev_pose_time).nanoseconds / 1e9
             if dt > 1e-6:
-                dx = msg.pose.position.x - self.prev_pose_for_speed.position.x
-                dy = msg.pose.position.y - self.prev_pose_for_speed.position.y
-                dz = msg.pose.position.z - self.prev_pose_for_speed.position.z
+                dx = pose_msg.pose.position.x - self.prev_pose_for_speed.position.x
+                dy = pose_msg.pose.position.y - self.prev_pose_for_speed.position.y
+                dz = pose_msg.pose.position.z - self.prev_pose_for_speed.position.z
                 instant_speed = math.sqrt(dx * dx + dy * dy + dz * dz) / dt
                 # Light smoothing to reduce jitter in lookahead changes.
                 self.current_speed_mps = (
                     0.8 * self.current_speed_mps + 0.2 * instant_speed
                 )
 
-        self.prev_pose_for_speed = msg.pose
+        self.prev_pose_for_speed = pose_msg.pose
         self.prev_pose_time = now
-        self.current_pose = msg
-        self.current_pose.header.stamp = now.to_msg()
+        self.current_pose = pose_msg
+        return True
+
+    def _build_robot_tether_markers(self) -> MarkerArray:
+        marker_array = MarkerArray()
+        now_msg = self.get_clock().now().to_msg()
+        for i, (dx, dy, dz) in enumerate(self.tether_point_offsets):
+            marker = Marker()
+            marker.header.frame_id = self.tether_link_frame
+            marker.header.stamp = now_msg
+            marker.ns = "robot_tether_points"
+            marker.id = i
+            marker.type = Marker.SPHERE
+            marker.action = Marker.ADD
+            marker.pose.position.x = dx
+            marker.pose.position.y = dy
+            marker.pose.position.z = dz
+            marker.pose.orientation.w = 1.0
+            marker.scale.x = 0.01
+            marker.scale.y = 0.01
+            marker.scale.z = 0.01
+            marker.color.r = 1.0
+            marker.color.g = 0.0
+            marker.color.b = 0.0
+            marker.color.a = 1.0
+            marker_array.markers.append(marker)
+        return marker_array
 
     def _dynamic_lookahead_points(self) -> int:
         if self.speed_for_max_lookahead <= 0.0:
@@ -382,6 +466,15 @@ class EEMotionController(Node):
             self.latest_target_trajectory = msg
 
     def control_loop(self):
+        # Always publish robot-side tether points on fr3_tether_link so VMC can
+        # initialize and setGoToCurrentPose works even before a trajectory arrives.
+        marker_array = self._build_robot_tether_markers()
+        self.latest_robot_tether_points = marker_array
+        self.robot2_arm_tether_target_pub.publish(marker_array)
+
+        if not self._update_current_pose_from_tf():
+            return
+
         if self.current_pose is None or self.latest_target_trajectory is None:
             return
 
@@ -417,10 +510,10 @@ class EEMotionController(Node):
             throttle_duration_sec=0.5,
         )
 
-        # Find index where trajectory drops below table (z < 0)
+        # Find index where trajectory drops below min_target_z
         below_table_idx = len(target_path.poses) - 1  # default to end of path
         for i, pose_stamped in enumerate(target_path.poses):
-            if pose_stamped.pose.position.z < 0:
+            if pose_stamped.pose.position.z < self.min_target_z:
                 below_table_idx = i
                 break
 
@@ -436,7 +529,7 @@ class EEMotionController(Node):
 
         gripper_command = float(self.latest_target_trajectory.values[closest_idx])
 
-        # msg is in robot/world frame
+        # waypoint is the target pose of fr3_tether_link in robot2/base (== robot2/world)
         px = waypoint.position.x
         py = waypoint.position.y
         pz = waypoint.position.z
@@ -448,53 +541,24 @@ class EEMotionController(Node):
         qw = waypoint.orientation.w
         rotation = Rotation.from_quat([qx, qy, qz, qw])
 
-        radius = 0.2
-        offsets = [
-            (radius, 0.0, 0.0),
-            (-radius * 0.5, radius * 0.866, 0.0),
-            (-radius * 0.5, -radius * 0.866, 0.0),
-        ]
-
-        marker_array = MarkerArray()
-        robot_markers = []
         tether_msg = Float64MultiArray()
         tether_marker_array = MarkerArray()
         tether_markers = []
+        now_msg = self.get_clock().now().to_msg()
 
-        for i, (dx, dy, dz) in enumerate(offsets):
-            # tether point on the robot in end effector frame
-            marker = Marker()
-            marker.header.frame_id = self.end_effector_frame
-            marker.header.stamp = self.get_clock().now().to_msg()
-            marker.ns = "robot_tether_points"
-            marker.id = i
-            marker.type = Marker.SPHERE
-            marker.action = Marker.ADD
-            marker.pose.position.x = dx
-            marker.pose.position.y = dy
-            marker.pose.position.z = dz + self.end_effector_z_offset
-            marker.pose.orientation.w = 1.0
-            marker.scale.x = 0.01
-            marker.scale.y = 0.01
-            marker.scale.z = 0.01
-            marker.color.r = 1.0
-            marker.color.g = 0.0
-            marker.color.b = 0.0
-            marker.color.a = 1.0
-            robot_markers.append(marker)
-
-            # Apply rotation to offset
+        for i, (dx, dy, dz) in enumerate(self.tether_point_offsets):
+            # Apply target tether link rotation to offset
             rotated_offset = rotation.apply([dx, dy, dz])
             tx = px + rotated_offset[0]
             ty = py + rotated_offset[1]
             tz = pz + rotated_offset[2]
 
-            # tether point in robot/world frame
+            # target tether point in robot base/world frame
             tether_msg.data.extend([tx, ty, tz])
 
             tether_marker = Marker()
-            tether_marker.header.frame_id = "robot2/world"
-            tether_marker.header.stamp = self.get_clock().now().to_msg()
+            tether_marker.header.frame_id = self.base_frame
+            tether_marker.header.stamp = now_msg
             tether_marker.ns = "tether_points"
             tether_marker.id = i
             tether_marker.type = Marker.SPHERE
@@ -512,10 +576,7 @@ class EEMotionController(Node):
             tether_marker.color.a = 1.0
             tether_markers.append(tether_marker)
 
-        marker_array.markers = robot_markers
         tether_marker_array.markers = tether_markers
-        self.latest_robot_tether_points = marker_array
-        self.robot2_arm_tether_target_pub.publish(marker_array)
         gripper_msg = Float64()
 
         gripper_msg.data = gripper_command * 1.3

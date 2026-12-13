@@ -230,6 +230,14 @@
         <parent link="fr3_link7"/>
         <child link="fr3_link8"/>
     </joint>
+    <!-- Rigid frame matching the 6DoF pose derived from the last 3 robot tether points
+         (fr3_link8 origin and +/-0.3m along X at z=+0.1m in robotiq_140_robotiq_arg2f_base_link). -->
+    <link name="fr3_tether_link"/>
+    <joint name="fr3_tether_joint" type="fixed">
+        <origin rpy="0 0 -1.5707963267948966" xyz="0 0 0.117"/>
+        <parent link="fr3_link8"/>
+        <child link="fr3_tether_link"/>
+    </joint>
     <link name="robotiq_140_robotiq_arg2f_base_link">
         <inertial>
             <origin rpy="0 0 0" xyz="8.625E-08 -4.6583E-06 0.03145"/>

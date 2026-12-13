@@ -8,11 +8,12 @@ from pathlib import Path as FilePath
 import cv2
 import numpy as np
 import rclpy
+import tf2_ros
 import zmq
 from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
 from nav_msgs.msg import Path
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
 from scipy.spatial.transform import Rotation, Slerp
 from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import Float64, Header
@@ -30,6 +31,7 @@ class LerobotRolloutNode(Node):
         self.declare_parameter("lerobot_dataset_path", "")
         self.declare_parameter("picked_pose_reached_tolerance", 0.02)
         self.declare_parameter("action_mode", "delta_chain")
+        self.declare_parameter("tether_link_frame", "")
         self.robot_name = (
             self.get_parameter("robot_name").get_parameter_value().string_value
         )
@@ -43,7 +45,15 @@ class LerobotRolloutNode(Node):
             .get_parameter_value()
             .double_value
         )
+        tether_link_param = (
+            self.get_parameter("tether_link_frame").get_parameter_value().string_value
+        )
         self.base_frame = f"{self.robot_name}/base"
+        self.tether_link_frame = (
+            tether_link_param
+            if tether_link_param
+            else f"{self.robot_name}/fr3_tether_link"
+        )
 
         # Actions are deltas applied to the last observation pose. The result
         # is published as an absolute target pose and matching gripper path.
@@ -83,14 +93,9 @@ class LerobotRolloutNode(Node):
             self.image_callback_d415,
             10,
         )
-        # Subscribe to robot pose topic
-        self.pose_sub = self.create_subscription(
-            PoseStamped,
-            "/robot2/franka_robot_state_broadcaster/current_pose",
-            self.pose_callback,
-            QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT),
-        )
-        self.pose_buffer = deque(maxlen=100)
+        # TF2 listener used to retrieve the rigid tether link pose in base_frame.
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
         self.gripper_sub = self.create_subscription(
             Float64,
@@ -100,11 +105,11 @@ class LerobotRolloutNode(Node):
         )
         self.gripper_buffer = deque(maxlen=100)
 
-        # Absolute (x, y, z, roll, pitch, yaw) + frame of the pose returned by
-        # the most recent observation; used as the reference for delta actions.
+        # Absolute (x, y, z, roll, pitch, yaw) + frame of the tether link pose
+        # returned by the most recent observation (fallback if real-time TF is unavailable).
         self.last_state = None
 
-        # Latest live robot pose, used to detect when a sampled ee pose is reached.
+        # Latest live tether link pose, used to detect when a sampled pose is reached.
         self.latest_pose_xyz = None
         self.latest_pose_quat = None
         self.picked_trajectory_waypoints = []
@@ -125,11 +130,15 @@ class LerobotRolloutNode(Node):
             False  # suppress action marker while moving to a picked pose
         )
 
+        # Poll TF periodically to keep latest_pose_* fresh and track picked pose arrival.
+        self.pose_monitor_timer = self.create_timer(0.05, self._monitor_tether_link_pose)
+
         # Poll the ZMQ socket for requests without blocking the executor.
         self.zmq_timer = self.create_timer(0.01, self.poll_zmq)
 
         self.get_logger().info(
-            f"LerobotRolloutNode started for robot_name={self.robot_name}"
+            f"LerobotRolloutNode started for robot_name={self.robot_name} "
+            f"(base_frame={self.base_frame}, tether_link_frame={self.tether_link_frame})"
         )
 
     def gripper_callback(self, msg: Float64):
@@ -149,20 +158,88 @@ class LerobotRolloutNode(Node):
             (self._stamp_to_sec(msg.header), copy.deepcopy(msg))
         )
 
-    def pose_callback(self, msg: PoseStamped):
-        # PoseStamped carries a header, so match poses by their own timestamp.
-        self.pose_buffer.append((self._stamp_to_sec(msg.header), copy.deepcopy(msg)))
+    def _lookup_tether_link_pose(self, stamp_msg=None):
+        """Look up tether_link_frame in base_frame via TF2.
+
+        If stamp_msg is provided, tries exact timestamp lookup (with TF interpolation)
+        first and falls back to the latest available transform if that fails.
+        Returns (stamp_sec, PoseStamped) or None on failure.
+        """
+        transform = None
+        if stamp_msg is not None:
+            try:
+                transform = self.tf_buffer.lookup_transform(
+                    self.base_frame,
+                    self.tether_link_frame,
+                    Time.from_msg(stamp_msg),
+                )
+            except Exception:
+                transform = None
+
+        if transform is None:
+            try:
+                transform = self.tf_buffer.lookup_transform(
+                    self.base_frame,
+                    self.tether_link_frame,
+                    Time(),
+                )
+            except Exception as exc:
+                self.get_logger().warn(
+                    f"TF lookup failed ({self.base_frame} -> {self.tether_link_frame}): {exc}",
+                    throttle_duration_sec=1.0,
+                )
+                return None
+
+        pose_msg = PoseStamped()
+        pose_msg.header = copy.deepcopy(transform.header)
+        pose_msg.header.frame_id = self.base_frame
+        pose_msg.pose.position.x = transform.transform.translation.x
+        pose_msg.pose.position.y = transform.transform.translation.y
+        pose_msg.pose.position.z = transform.transform.translation.z
+        pose_msg.pose.orientation.x = transform.transform.rotation.x
+        pose_msg.pose.orientation.y = transform.transform.rotation.y
+        pose_msg.pose.orientation.z = transform.transform.rotation.z
+        pose_msg.pose.orientation.w = transform.transform.rotation.w
+
         self.latest_pose_xyz = (
-            msg.pose.position.x,
-            msg.pose.position.y,
-            msg.pose.position.z,
+            pose_msg.pose.position.x,
+            pose_msg.pose.position.y,
+            pose_msg.pose.position.z,
         )
         self.latest_pose_quat = (
-            msg.pose.orientation.x,
-            msg.pose.orientation.y,
-            msg.pose.orientation.z,
-            msg.pose.orientation.w,
+            pose_msg.pose.orientation.x,
+            pose_msg.pose.orientation.y,
+            pose_msg.pose.orientation.z,
+            pose_msg.pose.orientation.w,
         )
+        return self._stamp_to_sec(pose_msg.header), pose_msg
+
+    def _pose_msg_to_state(self, pose_msg: PoseStamped, gripper=None) -> dict:
+        pose = pose_msg.pose
+        roll, pitch, yaw = self._euler_from_quaternion(
+            pose.orientation.x,
+            pose.orientation.y,
+            pose.orientation.z,
+            pose.orientation.w,
+        )
+        state = {
+            "x": pose.position.x,
+            "y": pose.position.y,
+            "z": pose.position.z,
+            "roll": roll,
+            "pitch": pitch,
+            "yaw": yaw,
+            "frame_id": pose_msg.header.frame_id,
+        }
+        if gripper is not None:
+            state["gripper"] = gripper
+        return state
+
+    def _monitor_tether_link_pose(self):
+        result = self._lookup_tether_link_pose()
+        if result is None:
+            return
+        _, pose_msg = result
 
         if self.suppress_action:
             if self.picked_ee_pose_target is None:
@@ -181,10 +258,10 @@ class LerobotRolloutNode(Node):
             current_pos = np.array(self.latest_pose_xyz)
             current_rot = Rotation.from_quat(
                 [
-                    msg.pose.orientation.x,
-                    msg.pose.orientation.y,
-                    msg.pose.orientation.z,
-                    msg.pose.orientation.w,
+                    pose_msg.pose.orientation.x,
+                    pose_msg.pose.orientation.y,
+                    pose_msg.pose.orientation.z,
+                    pose_msg.pose.orientation.w,
                 ]
             )
             delta_pos = np.linalg.norm(current_pos - target_pos)
@@ -198,7 +275,7 @@ class LerobotRolloutNode(Node):
                 self.picked_trajectory_waypoints = []
                 self.picked_trajectory_grippers = []
                 self.get_logger().info(
-                    "Picked ee pose reached; re-enabling action marker publishing"
+                    "Picked tether link pose reached; re-enabling action marker publishing"
                 )
 
     def toggle_suppress_action_callback(self, request, response):
@@ -263,13 +340,21 @@ class LerobotRolloutNode(Node):
             with frames_path.open("r", encoding="utf-8") as f:
                 data = json.load(f)
 
-            poses = [e["data"]["observation.ee_pos"] for e in data["episodes"]]
+            poses = []
+            for e in data["episodes"]:
+                ep_data = e["data"]
+                if "observation.robot_tether_pose" in ep_data:
+                    x, y, z, roll, pitch, yaw = ep_data["observation.robot_tether_pose"]
+                    qx, qy, qz, qw = self._quaternion_from_euler(roll, pitch, yaw)
+                    poses.append([x, y, z, qx, qy, qz, qw])
+                elif "observation.ee_pos" in ep_data:
+                    poses.append(ep_data["observation.ee_pos"])
         except Exception as exc:
             self.get_logger().warn(f"Failed loading {frames_path}: {exc}")
             return []
 
         self.get_logger().info(
-            f"Loaded {len(poses)} first-frame ee poses from {frames_path}"
+            f"Loaded {len(poses)} first-frame poses from {frames_path}"
         )
         return poses
 
@@ -277,14 +362,17 @@ class LerobotRolloutNode(Node):
         if not self.sampled_ee_poses:
             response.success = False
             response.message = (
-                "No first-frame ee poses loaded; check lerobot_dataset_path and "
+                "No first-frame poses loaded; check lerobot_dataset_path and "
                 "first_episode_frames.json"
             )
             return response
 
+        self._lookup_tether_link_pose()
         if self.latest_pose_xyz is None:
             response.success = False
-            response.message = "No live robot pose received yet"
+            response.message = (
+                f"No TF transform available yet for {self.tether_link_frame}"
+            )
             return response
 
         self.picked_ee_pose_target = random.choice(self.sampled_ee_poses)
@@ -453,9 +541,6 @@ class LerobotRolloutNode(Node):
             except (TypeError, ValueError):
                 self._reply_error("action vector must contain numbers")
                 return
-            if self.last_state is None:
-                self._reply_error("no observation returned yet; cannot apply action")
-                return
         elif isinstance(action, dict):
             timesteps = set()
             for k, v in action.items():
@@ -486,12 +571,22 @@ class LerobotRolloutNode(Node):
             )
             return
 
-        if self.last_state is None:
-            self._reply_error("no observation returned yet; cannot apply action")
-            return
-
         if not action_trajectory:
             self._reply_error("action trajectory is empty")
+            return
+
+        # Compute the new trajectory anchored at the real-time tether link pose from TF
+        # (falling back to self.last_state only if TF lookup fails).
+        rt_pose_match = self._lookup_tether_link_pose()
+        if rt_pose_match is not None:
+            ref = self._pose_msg_to_state(rt_pose_match[1])
+        elif self.last_state is not None:
+            ref = self.last_state
+        else:
+            self._reply_error(
+                f"no real-time TF pose for {self.tether_link_frame} or prior observation; "
+                "cannot apply action"
+            )
             return
 
         action_array = np.asarray(action_trajectory, dtype=float)
@@ -505,7 +600,6 @@ class LerobotRolloutNode(Node):
             processed_array = action_array[:, :6]
 
         absolute_trajectory = []
-        ref = self.last_state
         for i, values in enumerate(processed_array):
             x_or_dx, y_or_dy, z_or_dz, roll_or_droll, pitch_or_dpitch, yaw_or_dyaw = (
                 values
@@ -531,16 +625,21 @@ class LerobotRolloutNode(Node):
             qx, qy, qz, qw = self._quaternion_from_euler(abs_roll, abs_pitch, abs_yaw)
             absolute_trajectory.append((abs_x, abs_y, abs_z, qx, qy, qz, qw, gripper))
 
-        last_dx, last_dy, last_dz, _, _, _, _ = action_trajectory[-1]
         abs_x, abs_y, abs_z, qx, qy, qz, qw, gripper = absolute_trajectory[-1]
         if action_mode == "absolute":
             abs_roll = action_trajectory[-1][3]
             abs_pitch = action_trajectory[-1][4]
             abs_yaw = action_trajectory[-1][5]
+            marker_dx = abs_x - ref["x"]
+            marker_dy = abs_y - ref["y"]
+            marker_dz = abs_z - ref["z"]
+            marker_scale = 1.0
         else:
             abs_roll = ref["roll"] + processed_array[-1][3]
             abs_pitch = ref["pitch"] + processed_array[-1][4]
             abs_yaw = ref["yaw"] + processed_array[-1][5]
+            marker_dx, marker_dy, marker_dz = action_trajectory[-1][:3]
+            marker_scale = 10.0
 
         if not self.suppress_action:
             # publish the target pose to ROS topics for the robot to execute
@@ -556,8 +655,10 @@ class LerobotRolloutNode(Node):
             pose_msg.pose.orientation.w = qw
             self.pose_pub.publish(pose_msg)
 
-            # Visualise the delta action as an arrow
-            self._publish_delta_marker(ref, last_dx, last_dy, last_dz)
+            # Visualise the delta action as an arrow from the real-time tether link pose
+            self._publish_delta_marker(
+                ref, marker_dx, marker_dy, marker_dz, arrow_scale=marker_scale
+            )
 
         self._publish_trajectory_bundle(absolute_trajectory)
 
@@ -583,23 +684,25 @@ class LerobotRolloutNode(Node):
 
     def _handle_observation(self, request: str):
         # The default request returns the full synchronised observation
-        # (D405 + D415 + matched pose).
+        # (D405 + D415 + matched tether link pose from TF).
         if self.latest_image_d405 is None:
             self._reply_error("no D405 image received yet")
             return
 
         target_stamp = self.latest_image_d405_stamp
 
-        # Match D415 and pose to D405 by camera/header timestamp.
+        # Match D415, tether link TF pose, and gripper to D405 timestamp.
         d415_match = self._find_closest(self.image_buffer_d415, target_stamp, 0)
-        pose_match = self._find_closest(self.pose_buffer, target_stamp, 0)
+        pose_match = self._lookup_tether_link_pose(self.latest_image_d405.header.stamp)
         gripper_match = self._find_closest(self.gripper_buffer, target_stamp, 0)
 
         if d415_match is None:
             self._reply_error("no D415 image received yet")
             return
         if pose_match is None:
-            self._reply_error("no pose received yet")
+            self._reply_error(
+                f"no TF transform available yet for {self.tether_link_frame}"
+            )
             return
         if gripper_match is None:
             self._reply_error("no gripper data received yet")
@@ -610,23 +713,8 @@ class LerobotRolloutNode(Node):
         gripper_stamp, gripper_msg = gripper_match
 
         pose = pose_msg.pose
-        roll, pitch, yaw = self._euler_from_quaternion(
-            pose.orientation.x,
-            pose.orientation.y,
-            pose.orientation.z,
-            pose.orientation.w,
-        )
-        # Remember this pose as the reference for the next delta action.
-        self.last_state = {
-            "x": pose.position.x,
-            "y": pose.position.y,
-            "z": pose.position.z,
-            "roll": roll,
-            "pitch": pitch,
-            "yaw": yaw,
-            "gripper": gripper_msg.data,
-            "frame_id": pose_msg.header.frame_id,
-        }
+        # Remember this pose as fallback reference if real-time TF lookup later fails.
+        self.last_state = self._pose_msg_to_state(pose_msg, gripper=gripper_msg.data)
         meta = {
             "request": request,
             "d405_stamp": target_stamp,
@@ -634,6 +722,7 @@ class LerobotRolloutNode(Node):
             "d415_dt": d415_stamp - target_stamp,
             "pose_stamp": pose_stamp,
             "pose_dt": pose_stamp - target_stamp,
+            "pose_frame_id": self.tether_link_frame,
             "d405_format": self.latest_image_d405.format,
             "d415_format": d415_msg.format,
             "pose": {
@@ -724,7 +813,7 @@ class LerobotRolloutNode(Node):
         self.trajectory_vis_pub.publish(path_msg)
         self.trajectory_bundle_pub.publish(bundle_msg)
 
-    def _publish_delta_marker(self, ref, dx, dy, dz):
+    def _publish_delta_marker(self, ref, dx, dy, dz, arrow_scale=10.0):
         # Arrow from the current pose position pointing in the (dx, dy, dz)
         # direction, defined by start/end points.
         marker = Marker()
@@ -736,8 +825,6 @@ class LerobotRolloutNode(Node):
         marker.action = Marker.ADD
 
         start = Point(x=ref["x"], y=ref["y"], z=ref["z"])
-        # Exaggerate the delta so the arrow is easier to see.
-        arrow_scale = 10.0
         end = Point(
             x=ref["x"] + dx * arrow_scale,
             y=ref["y"] + dy * arrow_scale,
