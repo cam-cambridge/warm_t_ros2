@@ -8,14 +8,22 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from builtin_interfaces.msg import Time
 from PIL import Image as PILImage
+from visualization_msgs.msg import Marker
 
 from human_pose_policy_node.policy_inference_node import (
     CameraFrame,
     JointStateFIFO,
+    _build_robot_tether_marker_array,
+    _compute_eef_tether_points,
     _decode_and_resize_frame,
     _infer_is_compressed,
+    _parse_float_vec3,
+    _parse_string_list,
+    _qualify_frame,
     _resolve_vae_decoder_path,
+    _sample_tether_points_along_chain,
     _select_proprio_mode,
 )
 
@@ -118,6 +126,74 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
                 str(vae_decoder), None, policy_ckpt
             )
             self.assertEqual(found_explicit, vae_decoder)
+
+    def test_robot_tether_sampling_and_marker_array(self) -> None:
+        # 2-segment straight chain along +Z of length 1.0 m (0 -> 0.4 -> 1.0)
+        chain = [
+            np.array([0.0, 0.0, 0.0]),
+            np.array([0.0, 0.0, 0.4]),
+            np.array([0.0, 0.0, 1.0]),
+        ]
+        pts, seg_indices = _sample_tether_points_along_chain(chain, n_points=10)
+        self.assertEqual(len(pts), 10)
+        self.assertEqual(len(seg_indices), 10)
+        # Uniformly spaced at z = 0.1, 0.2, ..., 1.0
+        for i, p in enumerate(pts):
+            np.testing.assert_allclose(p, [0.0, 0.0, 0.1 * (i + 1)], atol=1e-9)
+        self.assertEqual(seg_indices[:4], [0, 0, 0, 0])
+        self.assertEqual(seg_indices[4:], [1, 1, 1, 1, 1, 1])
+
+        # EEF tether points matching phantom_ops_franka.launch.py / recorded MCAP
+        eef_pts = _compute_eef_tether_points(
+            eef_offset_vector=[0.0, 0.0, 0.1],
+            eef_frame_y_vector=[-1.0, 0.0, 0.0],
+            lever_distance=0.3,
+        )
+        self.assertEqual(len(eef_pts), 2)
+        np.testing.assert_allclose(eef_pts[0], [-0.3, 0.0, 0.1], atol=1e-9)
+        np.testing.assert_allclose(eef_pts[1], [0.3, 0.0, 0.1], atol=1e-9)
+
+        # MarkerArray format matching phantom_ops_retarget_node
+        link_names = ["fr3_link0", "fr3_link1", "fr3_link2"]
+        seg_names = [link_names[idx] for idx in seg_indices] + [
+            "robotiq_140_robotiq_arg2f_base_link"
+        ] * 2
+        all_pts = pts + eef_pts
+        ma = _build_robot_tether_marker_array(
+            Time(sec=1, nanosec=234),
+            all_pts,
+            seg_names,
+            robot_namespace="robot2",
+            side="right",
+        )
+        self.assertEqual(len(ma.markers), 12)
+        m0 = ma.markers[0]
+        self.assertEqual(m0.id, 0)
+        self.assertEqual(m0.ns, "robot2_right_arm_tether_points")
+        self.assertEqual(m0.header.frame_id, "robot2/fr3_link0")
+        self.assertEqual(m0.type, Marker.CUBE)
+        self.assertAlmostEqual(m0.scale.x, 0.04)
+        self.assertAlmostEqual(m0.color.r, 0.0)
+        self.assertAlmostEqual(m0.color.g, 0.5)
+        self.assertAlmostEqual(m0.color.b, 1.0)
+        self.assertAlmostEqual(m0.color.a, 1.0)
+
+        m10 = ma.markers[10]
+        self.assertEqual(m10.header.frame_id, "robot2/robotiq_140_robotiq_arg2f_base_link")
+        self.assertAlmostEqual(m10.pose.position.x, -0.3)
+        self.assertAlmostEqual(m10.pose.position.z, 0.1)
+
+        m11 = ma.markers[11]
+        self.assertEqual(m11.header.frame_id, "robot2/robotiq_140_robotiq_arg2f_base_link")
+        self.assertAlmostEqual(m11.pose.position.x, 0.3)
+        self.assertAlmostEqual(m11.pose.position.z, 0.1)
+
+        # Helper parsers & single-body empty namespace handling
+        self.assertEqual(_qualify_frame("robot2", "fr3_link0"), "robot2/fr3_link0")
+        self.assertEqual(_qualify_frame("", "body_link"), "body_link")
+        self.assertEqual(_parse_float_vec3("0.0, 0.0, 0.1"), [0.0, 0.0, 0.1])
+        self.assertEqual(_parse_float_vec3("-1.0 0.0 0.0"), [-1.0, 0.0, 0.0])
+        self.assertEqual(_parse_string_list("fr3_link0 fr3_link1"), ["fr3_link0", "fr3_link1"])
 
 
 if __name__ == "__main__":

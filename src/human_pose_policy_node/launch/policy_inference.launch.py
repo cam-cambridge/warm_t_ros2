@@ -1,10 +1,154 @@
 """Launch file for the Human Pose Diffusion Policy inference node."""
 
+import os
+import shlex
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import (
+    DeclareLaunchArgument,
+    ExecuteProcess,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+)
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _parse_bool(raw: str) -> bool:
+    return raw.strip().lower() in ("1", "true", "yes")
+
+
+def _parse_float_list(raw: str) -> list[float]:
+    return [float(v) for v in shlex.split(raw.replace(",", " "))]
+
+
+def _parse_string_list(raw: str) -> list[str]:
+    items = shlex.split(raw.replace(",", " "))
+    return items if items else [""]
+
+
+def _launch_setup(context, *args, **kwargs):
+    def cfg(name: str) -> str:
+        return LaunchConfiguration(name).perform(context)
+
+    actions = [
+        Node(
+            package="human_pose_policy_node",
+            executable="human_pose_policy_node",
+            name="human_pose_policy_node",
+            output="screen",
+            emulate_tty=True,
+            remappings=[
+                ("robot1/tether_points", "/vmc1/robot/tether_points"),
+                ("robot2/tether_points", "/vmc2/robot/tether_points"),
+            ],
+            parameters=[
+                {
+                    "policy_ckpt": cfg("policy_ckpt"),
+                    "vae_decoder_ckpt": cfg("vae_decoder_ckpt"),
+                    "use_vae_decoder": cfg("use_vae_decoder"),
+                    "cam0_topic": cfg("cam0_topic"),
+                    "cam1_topic": cfg("cam1_topic"),
+                    "cam0_type": cfg("cam0_type"),
+                    "cam1_type": cfg("cam1_type"),
+                    "joint_state_topic": cfg("joint_state_topic"),
+                    "output_topic": cfg("output_topic"),
+                    "output_msg_type": cfg("output_msg_type"),
+                    "proprio_mode": cfg("proprio_mode"),
+                    "joint_fifo_size": int(cfg("joint_fifo_size")),
+                    "inference_hz": float(cfg("inference_hz")),
+                    "num_inference_steps": int(cfg("num_inference_steps")),
+                    "ddim_eta": float(cfg("ddim_eta")),
+                    "fixed_seed": int(cfg("fixed_seed")),
+                    "timestamp_match_mode": cfg("timestamp_match_mode"),
+                    "max_joint_time_diff_ms": float(cfg("max_joint_time_diff_ms")),
+                    "qos_reliability": cfg("qos_reliability"),
+                    "device": cfg("device"),
+                    "use_bf16": _parse_bool(cfg("use_bf16")),
+                    "num_points": int(cfg("num_points")),
+                    "log_interval_sec": float(cfg("log_interval_sec")),
+                    "publish_robot_tether_points": _parse_bool(
+                        cfg("publish_robot_tether_points")
+                    ),
+                    "robot_namespace": cfg("robot_namespace"),
+                    "robot_side": cfg("robot_side"),
+                    "robot_tether_points_topic": cfg("robot_tether_points_topic"),
+                    "robot_description_topic": cfg("robot_description_topic"),
+                    "robot_tether_source_frame": cfg("robot_tether_source_frame"),
+                    "link_names": _parse_string_list(cfg("link_names")),
+                    "end_effector_frame": cfg("end_effector_frame"),
+                    "n_robot_tether_points": int(cfg("n_robot_tether_points")),
+                    "eef_tether_point_lever_distance": float(
+                        cfg("eef_tether_point_lever_distance")
+                    ),
+                    "eef_offset_vector": _parse_float_list(cfg("eef_offset_vector")),
+                    "eef_frame_y_vector": _parse_float_list(cfg("eef_frame_y_vector")),
+                    "eef_only_mode": _parse_bool(cfg("eef_only_mode")),
+                    "robot_tether_publish_hz": float(cfg("robot_tether_publish_hz")),
+                    "use_sim_time": _parse_bool(cfg("use_sim_time")),
+                }
+            ],
+        )
+    ]
+
+    bag_path = cfg("bag").strip()
+    if bag_path:
+        bag_storage = cfg("bag_storage").strip()
+        if not bag_storage and bag_path.endswith(".mcap"):
+            bag_storage = "mcap"
+
+        explicit_bag_topics = shlex.split(cfg("bag_topics").replace(",", " "))
+        if explicit_bag_topics:
+            replay_topics = explicit_bag_topics
+        else:
+            robot_ns = cfg("robot_namespace").strip().strip("/")
+            candidate_topics = [
+                cfg("cam0_topic").strip(),
+                cfg("cam1_topic").strip(),
+                cfg("joint_state_topic").strip(),
+            ]
+            if robot_ns:
+                candidate_topics.append(f"/{robot_ns}/joint_states")
+            replay_topics = list(dict.fromkeys(t for t in candidate_topics if t))
+
+        bag_cmd = ["ros2", "bag", "play", bag_path]
+        if bag_storage:
+            bag_cmd.extend(["--storage", bag_storage])
+        bag_cmd.extend(["--rate", cfg("bag_rate").strip()])
+        if _parse_bool(cfg("bag_loop")):
+            bag_cmd.append("--loop")
+        if _parse_bool(cfg("bag_publish_clock")):
+            bag_cmd.append("--clock")
+        if replay_topics:
+            bag_cmd.extend(["--topics", *replay_topics])
+
+        actions.append(
+            ExecuteProcess(
+                cmd=bag_cmd,
+                output="screen",
+            )
+        )
+
+    if _parse_bool(cfg("launch_mujoco_vmc")):
+        vmc_launch_path = os.path.join(
+            get_package_share_directory("phantom_ops_bringup"),
+            "launch",
+            "components",
+            "retargeting",
+            "vmc_franka_mujoco_vmc.launch.py",
+        )
+        actions.append(
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(vmc_launch_path),
+                launch_arguments={
+                    "mujoco_vmc_python": cfg("mujoco_vmc_python"),
+                }.items(),
+            )
+        )
+
+    return actions
 
 
 def generate_launch_description():
@@ -125,60 +269,124 @@ def generate_launch_description():
                 default_value="5.0",
                 description="Telemetry logging interval in seconds.",
             ),
-            Node(
-                package="human_pose_policy_node",
-                executable="human_pose_policy_node",
-                name="human_pose_policy_node",
-                output="screen",
-                emulate_tty=True,
-                parameters=[
-                    {
-                        "policy_ckpt": LaunchConfiguration("policy_ckpt"),
-                        "vae_decoder_ckpt": LaunchConfiguration("vae_decoder_ckpt"),
-                        "use_vae_decoder": LaunchConfiguration("use_vae_decoder"),
-                        "cam0_topic": LaunchConfiguration("cam0_topic"),
-                        "cam1_topic": LaunchConfiguration("cam1_topic"),
-                        "cam0_type": LaunchConfiguration("cam0_type"),
-                        "cam1_type": LaunchConfiguration("cam1_type"),
-                        "joint_state_topic": LaunchConfiguration("joint_state_topic"),
-                        "output_topic": LaunchConfiguration("output_topic"),
-                        "output_msg_type": LaunchConfiguration("output_msg_type"),
-                        "proprio_mode": LaunchConfiguration("proprio_mode"),
-                        "joint_fifo_size": ParameterValue(
-                            LaunchConfiguration("joint_fifo_size"), value_type=int
-                        ),
-                        "inference_hz": ParameterValue(
-                            LaunchConfiguration("inference_hz"), value_type=float
-                        ),
-                        "num_inference_steps": ParameterValue(
-                            LaunchConfiguration("num_inference_steps"), value_type=int
-                        ),
-                        "ddim_eta": ParameterValue(
-                            LaunchConfiguration("ddim_eta"), value_type=float
-                        ),
-                        "fixed_seed": ParameterValue(
-                            LaunchConfiguration("fixed_seed"), value_type=int
-                        ),
-                        "timestamp_match_mode": LaunchConfiguration(
-                            "timestamp_match_mode"
-                        ),
-                        "max_joint_time_diff_ms": ParameterValue(
-                            LaunchConfiguration("max_joint_time_diff_ms"),
-                            value_type=float,
-                        ),
-                        "qos_reliability": LaunchConfiguration("qos_reliability"),
-                        "device": LaunchConfiguration("device"),
-                        "use_bf16": ParameterValue(
-                            LaunchConfiguration("use_bf16"), value_type=bool
-                        ),
-                        "num_points": ParameterValue(
-                            LaunchConfiguration("num_points"), value_type=int
-                        ),
-                        "log_interval_sec": ParameterValue(
-                            LaunchConfiguration("log_interval_sec"), value_type=float
-                        ),
-                    }
-                ],
+            DeclareLaunchArgument(
+                "publish_robot_tether_points",
+                default_value="true",
+                description="Publish robot tether points MarkerArray (matching phantom_ops_retarget_node).",
             ),
+            DeclareLaunchArgument(
+                "robot_namespace",
+                default_value="robot2",
+                description="TF namespace for robot links.",
+            ),
+            DeclareLaunchArgument(
+                "robot_side",
+                default_value="right",
+                description="Arm side (left|right) for marker color/namespace and Sciurus defaults.",
+            ),
+            DeclareLaunchArgument(
+                "robot_tether_points_topic",
+                default_value="",
+                description="Robot tether points MarkerArray topic (default: <robot_namespace>/tether_points).",
+            ),
+            DeclareLaunchArgument(
+                "robot_description_topic",
+                default_value="",
+                description="URDF String topic (default: <robot_namespace>/robot_description).",
+            ),
+            DeclareLaunchArgument(
+                "robot_tether_source_frame",
+                default_value="world",
+                description="Reference TF frame for sampling robot link poses.",
+            ),
+            DeclareLaunchArgument(
+                "link_names",
+                default_value="",
+                description="Whitespace-separated link names (auto-detected from URDF if empty).",
+            ),
+            DeclareLaunchArgument(
+                "end_effector_frame",
+                default_value="",
+                description="End-effector frame name (auto-detected from URDF if empty).",
+            ),
+            DeclareLaunchArgument(
+                "n_robot_tether_points",
+                default_value="10",
+                description="Number of tether points sampled along the robot links (before adding 2 EEF points).",
+            ),
+            DeclareLaunchArgument(
+                "eef_tether_point_lever_distance",
+                default_value="0.3",
+                description="Lever distance for the two end-effector tether points (m).",
+            ),
+            DeclareLaunchArgument(
+                "eef_offset_vector",
+                default_value="0.0 0.0 0.1",
+                description="Offset vector in end_effector_frame for EEF tether points.",
+            ),
+            DeclareLaunchArgument(
+                "eef_frame_y_vector",
+                default_value="-1.0 0.0 0.0",
+                description="Lever direction vector in end_effector_frame for EEF tether points.",
+            ),
+            DeclareLaunchArgument(
+                "eef_only_mode",
+                default_value="false",
+                description="Publish only the last 3 robot tether points.",
+            ),
+            DeclareLaunchArgument(
+                "robot_tether_publish_hz",
+                default_value="20.0",
+                description="Robot tether point publishing frequency (Hz; <=0 publishes per inference step).",
+            ),
+            DeclareLaunchArgument(
+                "use_sim_time",
+                default_value="false",
+                description="Use the /clock topic for TF lookups.",
+            ),
+            DeclareLaunchArgument(
+                "bag",
+                default_value="",
+                description="Optional path to a rosbag directory or .mcap file to replay.",
+            ),
+            DeclareLaunchArgument(
+                "bag_storage",
+                default_value="",
+                description="Optional rosbag storage id (auto-set to 'mcap' for .mcap files).",
+            ),
+            DeclareLaunchArgument(
+                "bag_loop",
+                default_value="true",
+                description="Loop rosbag playback.",
+            ),
+            DeclareLaunchArgument(
+                "bag_rate",
+                default_value="1.0",
+                description="Rosbag playback rate.",
+            ),
+            DeclareLaunchArgument(
+                "bag_publish_clock",
+                default_value="true",
+                description="Publish rosbag playback time on /clock.",
+            ),
+            DeclareLaunchArgument(
+                "bag_topics",
+                default_value="",
+                description=(
+                    "Optional whitespace-separated topic list override; when empty, replays only "
+                    "cam0_topic, cam1_topic, joint_state_topic, and /<robot_namespace>/joint_states."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "launch_mujoco_vmc",
+                default_value="true",
+                description="Include phantom_ops_bringup MuJoCo-VMC controller launch file.",
+            ),
+            DeclareLaunchArgument(
+                "mujoco_vmc_python",
+                default_value="python3",
+                description="Python interpreter with mujoco-vmc and rclpy installed.",
+            ),
+            OpaqueFunction(function=_launch_setup),
         ]
     )

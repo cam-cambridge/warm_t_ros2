@@ -25,11 +25,13 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 import rclpy
+import tf2_geometry_msgs
 import torch
+from geometry_msgs.msg import Point, PointStamped
 from PIL import Image as PILImage
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -39,9 +41,14 @@ from sensor_msgs.msg import CompressedImage, Image, JointState
 from std_msgs.msg import (
     Float32MultiArray,
     Float64MultiArray,
+    Header,
     MultiArrayDimension,
     MultiArrayLayout,
+    String,
 )
+from tf2_ros import Buffer, TransformListener
+from urdf_parser_py.urdf import URDF
+from visualization_msgs.msg import Marker, MarkerArray
 
 from human_pose_policy_node.diffusion_policy import HumanPoseDiffusionPolicy
 from human_pose_policy_node.model import TetherDecoder, TetherVAE
@@ -53,6 +60,14 @@ DEFAULT_CAM0_TOPIC = "/in_hand_camera/image_raw/compressed"
 DEFAULT_CAM1_TOPIC = "/third_person_camera/image_raw/compressed"
 DEFAULT_JOINT_STATE_TOPIC = "/robot2/franka/joint_states"
 DEFAULT_OUTPUT_TOPIC = "/human_pose_trajectory"
+DEFAULT_ROBOT_NAMESPACE = "robot2"
+DEFAULT_ROBOT_SIDE = "right"
+DEFAULT_ROBOT_TETHER_SOURCE_FRAME = "world"
+DEFAULT_N_ROBOT_TETHER_POINTS = 10
+DEFAULT_EEF_LEVER_DISTANCE = 0.3
+DEFAULT_EEF_OFFSET_VECTOR = (0.0, 0.0, 0.1)
+DEFAULT_EEF_FRAME_Y_VECTOR = (-1.0, 0.0, 0.0)
+DEFAULT_ROBOT_TETHER_PUBLISH_HZ = 20.0
 
 CANONICAL_JOINT_NAMES = (
     "fr3_joint1",
@@ -298,6 +313,136 @@ def _select_proprio_mode(proprio_dim: int, requested_mode: str) -> str:
     )
 
 
+def _qualify_frame(namespace: str, link_name: str) -> str:
+    """Prefix a TF frame id with a namespace, unless the namespace is empty."""
+    return f"{namespace}/{link_name}" if namespace else link_name
+
+
+def _parse_float_vec3(raw: str) -> list[float]:
+    parts = [s.strip() for s in raw.replace(",", " ").split() if s.strip()]
+    if len(parts) != 3:
+        raise ValueError(f"Expected 3 floats for vector argument, got {raw!r}")
+    return [float(x) for x in parts]
+
+
+def _parse_string_list(raw: str) -> list[str]:
+    return [s.strip() for s in raw.replace(",", " ").split() if s.strip()]
+
+
+def _sample_tether_points_along_chain(
+    link_positions: Sequence[np.ndarray], n_points: int = 10
+) -> tuple[list[np.ndarray], list[int]]:
+    """Sample n_points uniformly by arc length along a chain of 3D link positions.
+
+    Matches PhantomOpsRetarget.sample_tether_points_along_arm.
+    """
+    arm_xyz = np.asarray(link_positions, dtype=float)
+    if arm_xyz.ndim != 2 or arm_xyz.shape[1] != 3 or arm_xyz.shape[0] < 2:
+        return [], []
+    if n_points < 1:
+        return [], []
+
+    arm_segment_lengths = np.linalg.norm(arm_xyz[1:] - arm_xyz[:-1], axis=1)
+    arm_cumulative_length = np.cumsum(arm_segment_lengths)
+    scaled_arm_length = float(arm_cumulative_length[-1])
+    if scaled_arm_length <= 0.0:
+        return [], []
+
+    distances_along_arm = (
+        np.linspace(0.0, 1.0, num=n_points + 1)[1:] * scaled_arm_length
+    )
+
+    tether_points: list[np.ndarray] = []
+    segment_indices: list[int] = []
+    for d in distances_along_arm:
+        segment_index = int(np.searchsorted(arm_cumulative_length, d))
+        if segment_index == len(arm_cumulative_length):
+            segment_index -= 1
+        segment_indices.append(segment_index)
+        segment_start = arm_xyz[segment_index]
+        segment_end = arm_xyz[segment_index + 1]
+        segment_vector = segment_end - segment_start
+        seg_len = float(np.linalg.norm(segment_vector))
+        d_in_seg = float(d) - (
+            float(arm_cumulative_length[segment_index - 1])
+            if segment_index > 0
+            else 0.0
+        )
+        if seg_len > 0.0:
+            tether_point = segment_start + (d_in_seg / seg_len) * segment_vector
+        else:
+            tether_point = segment_start.copy()
+        tether_points.append(tether_point)
+
+    return tether_points, segment_indices
+
+
+def _compute_eef_tether_points(
+    eef_offset_vector: Sequence[float] | np.ndarray,
+    eef_frame_y_vector: Sequence[float] | np.ndarray,
+    lever_distance: float,
+) -> list[np.ndarray]:
+    """Compute the two end-effector lever tether points in the EEF frame.
+
+    Matches PhantomOpsRetarget._get_eef_tether_points.
+    """
+    offset = np.asarray(eef_offset_vector, dtype=float)
+    frame_y = np.asarray(eef_frame_y_vector, dtype=float)
+    norm = float(np.linalg.norm(frame_y))
+    if norm > 0.0:
+        frame_y = frame_y / norm
+    else:
+        frame_y = np.array([1.0, 0.0, 0.0], dtype=float)
+
+    return [
+        frame_y * float(lever_distance) + offset,
+        -frame_y * float(lever_distance) + offset,
+    ]
+
+
+def _build_robot_tether_marker_array(
+    stamp: Any,
+    target_points: Sequence[np.ndarray],
+    segment_names: Sequence[str],
+    *,
+    robot_namespace: str,
+    side: str,
+) -> MarkerArray:
+    """Build the robot tether points MarkerArray identically to PhantomOpsRetarget."""
+    marker_namespace = (
+        f"{robot_namespace}_{side}_arm_tether_points"
+        if robot_namespace
+        else f"{side}_arm_tether_points"
+    )
+    ma = MarkerArray()
+    for i, (point, segment_name) in enumerate(zip(target_points, segment_names)):
+        m = Marker()
+        m.header = Header()
+        m.header.stamp = stamp
+        m.header.frame_id = _qualify_frame(robot_namespace, segment_name)
+        m.type = Marker.CUBE
+        m.action = Marker.ADD
+        m.scale.x = 0.04
+        m.scale.y = 0.04
+        m.scale.z = 0.04
+        m.color.a = 1.0
+        if "left" in side:
+            m.color.r = 1.0
+            m.color.g = 0.5
+            m.color.b = 0.0
+        else:
+            m.color.r = 0.0
+            m.color.g = 0.5
+            m.color.b = 1.0
+        m.ns = marker_namespace
+        m.id = i
+        m.pose.position.x = float(point[0])
+        m.pose.position.y = float(point[1])
+        m.pose.position.z = float(point[2])
+        ma.markers.append(m)
+    return ma
+
+
 class HumanPosePolicyNode(Node):
     """ROS 2 node executing HumanPoseDiffusionPolicy (latent+VAE or direct Cartesian)."""
 
@@ -341,6 +486,54 @@ class HumanPosePolicyNode(Node):
         self.declare_parameter(
             "log_interval_sec", float(cli_defaults["log_interval_sec"])
         )
+        # Robot tether point publishing parameters (matching phantom_ops_retarget_node)
+        self.declare_parameter(
+            "publish_robot_tether_points",
+            bool(cli_defaults["publish_robot_tether_points"]),
+        )
+        self.declare_parameter(
+            "robot_namespace", str(cli_defaults["robot_namespace"])
+        )
+        self.declare_parameter("robot_side", str(cli_defaults["robot_side"]))
+        self.declare_parameter(
+            "robot_tether_points_topic",
+            str(cli_defaults["robot_tether_points_topic"]),
+        )
+        self.declare_parameter(
+            "robot_description_topic",
+            str(cli_defaults["robot_description_topic"]),
+        )
+        self.declare_parameter(
+            "robot_tether_source_frame",
+            str(cli_defaults["robot_tether_source_frame"]),
+        )
+        self.declare_parameter(
+            "link_names",
+            list(cli_defaults["link_names"]) if cli_defaults["link_names"] else [""],
+        )
+        self.declare_parameter(
+            "end_effector_frame", str(cli_defaults["end_effector_frame"])
+        )
+        self.declare_parameter(
+            "n_robot_tether_points", int(cli_defaults["n_robot_tether_points"])
+        )
+        self.declare_parameter(
+            "eef_tether_point_lever_distance",
+            float(cli_defaults["eef_tether_point_lever_distance"]),
+        )
+        self.declare_parameter(
+            "eef_offset_vector",
+            [float(x) for x in cli_defaults["eef_offset_vector"]],
+        )
+        self.declare_parameter(
+            "eef_frame_y_vector",
+            [float(x) for x in cli_defaults["eef_frame_y_vector"]],
+        )
+        self.declare_parameter("eef_only_mode", bool(cli_defaults["eef_only_mode"]))
+        self.declare_parameter(
+            "robot_tether_publish_hz",
+            float(cli_defaults["robot_tether_publish_hz"]),
+        )
 
         # Read resolved parameter values
         policy_ckpt_str = str(self.get_parameter("policy_ckpt").value).strip()
@@ -381,6 +574,80 @@ class HumanPosePolicyNode(Node):
         use_bf16 = bool(self.get_parameter("use_bf16").value)
         self.num_points = int(self.get_parameter("num_points").value)
         self.log_interval_sec = float(self.get_parameter("log_interval_sec").value)
+
+        # Robot tether point publishing config (matching phantom_ops_retarget_node)
+        self.publish_robot_tether_points = bool(
+            self.get_parameter("publish_robot_tether_points").value
+        )
+        self.robot_namespace = str(self.get_parameter("robot_namespace").value).strip()
+        self.robot_side = (
+            str(self.get_parameter("robot_side").value).strip().lower()
+        )
+        if self.robot_side not in ("left", "right"):
+            raise ValueError(
+                f"Unsupported robot_side={self.robot_side!r}; use left|right"
+            )
+        tether_topic_param = str(
+            self.get_parameter("robot_tether_points_topic").value
+        ).strip()
+        self.robot_tether_points_topic = (
+            tether_topic_param
+            if tether_topic_param
+            else (
+                f"{self.robot_namespace}/tether_points"
+                if self.robot_namespace
+                else "tether_points"
+            )
+        )
+        robot_desc_param = str(
+            self.get_parameter("robot_description_topic").value
+        ).strip()
+        self.robot_description_topic = (
+            robot_desc_param
+            if robot_desc_param
+            else (
+                f"{self.robot_namespace}/robot_description"
+                if self.robot_namespace
+                else "robot_description"
+            )
+        )
+        self.robot_tether_source_frame = (
+            str(self.get_parameter("robot_tether_source_frame").value).strip()
+            or DEFAULT_ROBOT_TETHER_SOURCE_FRAME
+        )
+        self._robot_cfg_lock = threading.Lock()
+        self._link_names: list[str] = [
+            str(x).strip()
+            for x in self.get_parameter("link_names").value
+            if str(x).strip()
+        ]
+        self._end_effector_frame: str = str(
+            self.get_parameter("end_effector_frame").value
+        ).strip()
+        self.n_robot_tether_points = int(
+            self.get_parameter("n_robot_tether_points").value
+        )
+        self.eef_tether_point_lever_distance = float(
+            self.get_parameter("eef_tether_point_lever_distance").value
+        )
+        self.eef_offset_vector = np.asarray(
+            self.get_parameter("eef_offset_vector").value, dtype=float
+        )
+        self.eef_frame_y_vector = np.asarray(
+            self.get_parameter("eef_frame_y_vector").value, dtype=float
+        )
+        if self.eef_offset_vector.shape != (3,):
+            raise ValueError(
+                f"eef_offset_vector must have 3 elements, got {self.eef_offset_vector.tolist()}"
+            )
+        if self.eef_frame_y_vector.shape != (3,):
+            raise ValueError(
+                f"eef_frame_y_vector must have 3 elements, got {self.eef_frame_y_vector.tolist()}"
+            )
+        self.eef_only_mode = bool(self.get_parameter("eef_only_mode").value)
+        self.robot_tether_publish_hz = float(
+            self.get_parameter("robot_tether_publish_hz").value
+        )
 
         if self.timestamp_match_mode not in ("midpoint", "cam0", "cam1", "latest"):
             raise ValueError(
@@ -574,6 +841,32 @@ class HumanPosePolicyNode(Node):
             data_offset=0,
         )
 
+        # Robot tether point publisher (same MarkerArray format/TF logic as phantom_ops_retarget_node)
+        self._tf_buffer: Buffer | None = None
+        self._tf_listener: TransformListener | None = None
+        self._urdf_sub = None
+        self._robot_tether_pub = None
+        self._robot_tether_timer = None
+        if self.publish_robot_tether_points:
+            self._tf_buffer = Buffer()
+            self._tf_listener = TransformListener(self._tf_buffer, self)
+            urdf_qos = QoSProfile(
+                depth=10,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                reliability=ReliabilityPolicy.RELIABLE,
+            )
+            self._urdf_sub = self.create_subscription(
+                String, self.robot_description_topic, self._on_urdf, urdf_qos
+            )
+            self._robot_tether_pub = self.create_publisher(
+                MarkerArray, self.robot_tether_points_topic, QoSProfile(depth=10)
+            )
+            if self.robot_tether_publish_hz > 0.0:
+                self._robot_tether_timer = self.create_timer(
+                    1.0 / self.robot_tether_publish_hz,
+                    self._publish_robot_tether_points,
+                )
+
         self.get_logger().info(
             f"Node ready | mode={'latent+VAE' if self.vae_decoder is not None else 'cartesian'} | "
             f"obs_horizon={self.cfg.obs_horizon} pred_horizon={self.cfg.pred_horizon} "
@@ -582,6 +875,7 @@ class HumanPosePolicyNode(Node):
             f"cam1={self.cam1_topic} ({'CompressedImage' if cam1_compressed else 'Image'}) | "
             f"joint={self.joint_state_topic} (fifo={self.joint_fifo_size}) | "
             f"pub={self.output_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}x{self.num_points}x{self.point_dim}) | "
+            f"robot_tether={'OFF' if not self.publish_robot_tether_points else f'{self.robot_tether_points_topic} (ns={self.robot_namespace}, side={self.robot_side})'} | "
             f"loop={self.inference_hz:.1f}Hz ddim_steps={self.num_inference_steps} "
             f"amp={'bf16' if self.amp_dtype is not None else 'fp32'}"
         )
@@ -735,6 +1029,174 @@ class HumanPosePolicyNode(Node):
         self._joint_fifo.push(ts_ns, proprio)
 
     # ------------------------------------------------------------------
+    # Robot Tether Point Sampling & Publishing (matching phantom_ops_retarget_node)
+    # ------------------------------------------------------------------
+    def _on_urdf(self, msg: String) -> None:
+        try:
+            urdf = URDF.from_xml_string(msg.data)
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warning(
+                f"Failed to parse URDF from {self.robot_description_topic}: {exc!r}"
+            )
+            return
+
+        link_names = [link.name for link in urdf.links]
+        with self._robot_cfg_lock:
+            if any("fr3" in ln for ln in link_names):
+                if not self._link_names:
+                    self._link_names = [f"fr3_link{i}" for i in range(9)]
+                if not self._end_effector_frame:
+                    if any("robotiq" in ln for ln in link_names):
+                        self._end_effector_frame = (
+                            "robotiq_140_robotiq_arg2f_base_link"
+                        )
+                    else:
+                        self._end_effector_frame = "fr3_hand_tcp"
+            elif any("l_gripperA" in ln for ln in link_names):
+                if not self._link_names:
+                    if self.robot_side == "left":
+                        self._link_names = ["body_link"] + [
+                            f"l_link{i}" for i in range(1, 8)
+                        ]
+                    else:
+                        self._link_names = ["body_link"] + [
+                            f"r_link{i}" for i in range(1, 8)
+                        ]
+                if not self._end_effector_frame:
+                    self._end_effector_frame = (
+                        "l_gripperA_link"
+                        if self.robot_side == "left"
+                        else "r_gripperA_link"
+                    )
+
+            resolved_links = list(self._link_names)
+            resolved_eef = self._end_effector_frame
+
+        if resolved_links and resolved_eef:
+            self.get_logger().info(
+                f"Robot tether config resolved from URDF: "
+                f"links={resolved_links[0]}..{resolved_links[-1]} ({len(resolved_links)}), "
+                f"eef={resolved_eef}"
+            )
+        else:
+            self.get_logger().warning(
+                "URDF did not resolve link_names/end_effector_frame; "
+                "pass link_names and end_effector_frame parameters explicitly."
+            )
+
+    def _get_robot_link_positions(self, link_names: Sequence[str]) -> list[np.ndarray]:
+        if self._tf_buffer is None:
+            return []
+        positions: list[np.ndarray] = []
+        for link_name in link_names:
+            try:
+                transform = self._tf_buffer.lookup_transform(
+                    self.robot_tether_source_frame,
+                    _qualify_frame(self.robot_namespace, link_name),
+                    rclpy.time.Time(),
+                )
+                t = transform.transform.translation
+                positions.append(np.array([t.x, t.y, t.z], dtype=float))
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().warning(
+                    f"Failed to lookup TF transform for {link_name}: {exc}",
+                    throttle_duration_sec=2.0,
+                )
+                return []
+        return positions
+
+    def _sample_tether_points_along_robot(
+        self, link_names: Sequence[str]
+    ) -> tuple[list[np.ndarray], list[str]]:
+        if self._tf_buffer is None:
+            return [], []
+        link_positions = self._get_robot_link_positions(link_names)
+        if not link_positions:
+            return [], []
+
+        tether_points, segment_indices = _sample_tether_points_along_chain(
+            link_positions, self.n_robot_tether_points
+        )
+        target_points: list[np.ndarray] = []
+        segment_names: list[str] = []
+        for segment_index, tether_point in zip(segment_indices, tether_points):
+            link_name = link_names[segment_index]
+            try:
+                transform = self._tf_buffer.lookup_transform(
+                    _qualify_frame(self.robot_namespace, link_name),
+                    self.robot_tether_source_frame,
+                    rclpy.time.Time(),
+                )
+                point_stamped = tf2_geometry_msgs.do_transform_point(
+                    PointStamped(
+                        header=Header(frame_id=self.robot_tether_source_frame),
+                        point=Point(
+                            x=float(tether_point[0]),
+                            y=float(tether_point[1]),
+                            z=float(tether_point[2]),
+                        ),
+                    ),
+                    transform,
+                ).point
+                target_points.append(
+                    np.array(
+                        [point_stamped.x, point_stamped.y, point_stamped.z],
+                        dtype=float,
+                    )
+                )
+                segment_names.append(link_name)
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().warning(
+                    f"Failed to transform robot tether point into {link_name}: {exc}",
+                    throttle_duration_sec=2.0,
+                )
+                return [], []
+
+        return target_points, segment_names
+
+    def _publish_robot_tether_points(self) -> None:
+        if not self.publish_robot_tether_points or self._robot_tether_pub is None:
+            return
+        with self._robot_cfg_lock:
+            link_names = list(self._link_names)
+            end_effector_frame = self._end_effector_frame
+
+        if not link_names or not end_effector_frame:
+            self.get_logger().warning(
+                "Robot link_names/end_effector_frame not yet configured (waiting for "
+                f"{self.robot_description_topic} or explicit parameters).",
+                throttle_duration_sec=5.0,
+            )
+            return
+
+        target_points, segment_names = self._sample_tether_points_along_robot(
+            link_names
+        )
+        if not target_points:
+            return
+
+        eef_tether_points = _compute_eef_tether_points(
+            self.eef_offset_vector,
+            self.eef_frame_y_vector,
+            self.eef_tether_point_lever_distance,
+        )
+        target_points.extend(eef_tether_points)
+        segment_names.extend([end_effector_frame] * len(eef_tether_points))
+
+        if self.eef_only_mode:
+            target_points = target_points[-3:]
+            segment_names = segment_names[-3:]
+
+        ma = _build_robot_tether_marker_array(
+            self.get_clock().now().to_msg(),
+            target_points,
+            segment_names,
+            robot_namespace=self.robot_namespace,
+            side=self.robot_side,
+        )
+        self._robot_tether_pub.publish(ma)
+
+    # ------------------------------------------------------------------
     # Self-Contained Inference Loop
     # ------------------------------------------------------------------
     def _select_target_timestamp(self, ts0_ns: int, ts1_ns: int) -> int:
@@ -883,6 +1345,8 @@ class HumanPosePolicyNode(Node):
                 if self._stop_event.is_set() or not rclpy.ok():
                     break
                 self._publish_trajectory(traj_xyz)
+                if self.publish_robot_tether_points and self.robot_tether_publish_hz <= 0.0:
+                    self._publish_robot_tether_points()
 
                 # Track periodic telemetry
                 iters_since_log += 1
@@ -1008,6 +1472,89 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--no-bf16", action="store_true")
     parser.add_argument("--num-points", type=int, default=12)
     parser.add_argument("--log-interval-sec", type=float, default=5.0)
+    # Robot tether point publishing options (matching phantom_ops_retarget_node)
+    parser.add_argument(
+        "--disable-robot-tether-points",
+        action="store_true",
+        help="Disable publishing robot tether points MarkerArray.",
+    )
+    parser.add_argument(
+        "--robot-namespace",
+        type=str,
+        default=DEFAULT_ROBOT_NAMESPACE,
+        help="TF namespace for robot links (e.g. robot2).",
+    )
+    parser.add_argument(
+        "--robot-side",
+        choices=["left", "right"],
+        default=DEFAULT_ROBOT_SIDE,
+        help="Arm side used for marker namespace/color and Sciurus URDF defaults.",
+    )
+    parser.add_argument(
+        "--robot-tether-points-topic",
+        type=str,
+        default="",
+        help="Topic for robot tether points MarkerArray (default: <robot_namespace>/tether_points).",
+    )
+    parser.add_argument(
+        "--robot-description-topic",
+        type=str,
+        default="",
+        help="URDF String topic used when link_names/end_effector_frame are not set.",
+    )
+    parser.add_argument(
+        "--robot-tether-source-frame",
+        type=str,
+        default=DEFAULT_ROBOT_TETHER_SOURCE_FRAME,
+        help="Reference TF frame for sampling robot link poses (default: world).",
+    )
+    parser.add_argument(
+        "--link-names",
+        type=str,
+        default="",
+        help="Comma- or whitespace-separated robot link names (auto-detected from URDF if omitted).",
+    )
+    parser.add_argument(
+        "--end-effector-frame",
+        type=str,
+        default="",
+        help="Robot end-effector link frame (auto-detected from URDF if omitted).",
+    )
+    parser.add_argument(
+        "--n-robot-tether-points",
+        type=int,
+        default=DEFAULT_N_ROBOT_TETHER_POINTS,
+        help="Number of tether points sampled along the robot arm chain (before adding 2 EEF points).",
+    )
+    parser.add_argument(
+        "--eef-tether-point-lever-distance",
+        type=float,
+        default=DEFAULT_EEF_LEVER_DISTANCE,
+        help="Lever distance for the two end-effector tether points (m).",
+    )
+    parser.add_argument(
+        "--eef-offset-vector",
+        type=str,
+        default=",".join(str(x) for x in DEFAULT_EEF_OFFSET_VECTOR),
+        help="3D offset vector (x,y,z) in end_effector_frame for EEF tether points.",
+    )
+    parser.add_argument(
+        "--eef-frame-y-vector",
+        type=str,
+        default=",".join(str(x) for x in DEFAULT_EEF_FRAME_Y_VECTOR),
+        help="3D lever direction vector (x,y,z) in end_effector_frame for EEF tether points.",
+    )
+    parser.add_argument(
+        "--eef-only-mode",
+        action="store_true",
+        help="Publish only the last 3 robot tether points (matching phantom_ops_retarget_node).",
+    )
+    parser.add_argument(
+        "--robot-tether-publish-hz",
+        type=float,
+        default=DEFAULT_ROBOT_TETHER_PUBLISH_HZ,
+        help="Timer rate (Hz) for publishing robot tether points (<=0 publishes per inference step).",
+    )
     return parser.parse_args(argv)
 
 
@@ -1041,6 +1588,20 @@ def main(argv: list[str] | None = None) -> None:
         "use_bf16": not args.no_bf16,
         "num_points": args.num_points,
         "log_interval_sec": args.log_interval_sec,
+        "publish_robot_tether_points": not args.disable_robot_tether_points,
+        "robot_namespace": args.robot_namespace,
+        "robot_side": args.robot_side,
+        "robot_tether_points_topic": args.robot_tether_points_topic,
+        "robot_description_topic": args.robot_description_topic,
+        "robot_tether_source_frame": args.robot_tether_source_frame,
+        "link_names": _parse_string_list(args.link_names),
+        "end_effector_frame": args.end_effector_frame,
+        "n_robot_tether_points": args.n_robot_tether_points,
+        "eef_tether_point_lever_distance": args.eef_tether_point_lever_distance,
+        "eef_offset_vector": _parse_float_vec3(args.eef_offset_vector),
+        "eef_frame_y_vector": _parse_float_vec3(args.eef_frame_y_vector),
+        "eef_only_mode": args.eef_only_mode,
+        "robot_tether_publish_hz": args.robot_tether_publish_hz,
     }
 
     rclpy.init(args=raw_argv)
