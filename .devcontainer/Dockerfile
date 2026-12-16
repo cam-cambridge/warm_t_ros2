@@ -110,6 +110,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 ENV DEBIAN_FRONTEND=dialog
 
 # install pip packages
+RUN python3 -m pip install --no-cache-dir --upgrade pip
+
 RUN pip3 install --no-cache-dir \
     ipython \
     ipykernel \

@@ -55,16 +55,18 @@ manipulation policies.
    `setup.sh` imports the repositories listed in [`src/ros2.repos`](src/ros2.repos)
    and runs `rosdep`; it requires network access and uses `sudo`.
 
-3. Build and source the workspace:
+3. Place a checkout of `mujoco-vmc` at the workspace root, then build and
+   source the workspace:
 
    ```bash
    ./build.sh
    source install/setup.bash
    ```
 
-   Source `install/setup.bash` in each new Bash terminal before running ROS
-   commands. `build.sh` disables build-time tests; enable them in a separate
-   build if you intend to run the test suite.
+   After building, `build.sh` installs `mujoco-vmc` in editable mode with its
+   `dev` and `docs` extras. Source `install/setup.bash` in each new Bash
+   terminal before running ROS commands. `build.sh` disables build-time
+   tests; enable them in a separate build if you intend to run the test suite.
 
 ### Run a workflow
 

@@ -11,3 +11,8 @@ colcon build \
         --cmake-args "-DBUILD_TESTING=OFF" "-DBUILD_TESTS=OFF"
 
 source install/local_setup.bash
+
+(
+        cd mujoco-vmc
+        python3 -m pip install -e ".[dev,docs]"
+)
