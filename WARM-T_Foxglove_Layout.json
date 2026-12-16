@@ -1,0 +1,887 @@
+{
+  "configById": {
+    "Plot!4g5orrz": {
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/gripper/current_distance.data",
+          "enabled": true,
+          "color": "#4e98e2",
+          "id": "19bf5c28-f7ba-4e39-8820-c3bf36a2c74d"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/landmark_array_filtered_markers.markers[:]{id==21}.pose.position.z",
+          "enabled": true,
+          "color": "#f5774d",
+          "id": "040cafe3-cf0f-4735-ad75-3f3b4a00938c"
+        }
+      ]
+    },
+    "RawMessages!4955bov": {
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "topicPath": "/optitrack/landmark_visualization",
+      "fontSize": 12,
+      "defaultExpanded": true,
+      "expansion": {}
+    },
+    "RawMessages!1s4qq2c": {
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "topicPath": "/robot1/robot_description",
+      "fontSize": 12,
+      "defaultExpanded": false
+    },
+    "CallService!1xqgjxe": {
+      "requestPayload": "{}",
+      "layout": "vertical",
+      "timeoutSeconds": 10,
+      "serviceName": "/robot1/snap_to_robot_pose",
+      "editingMode": false,
+      "foxglovePanelTitle": "Snap to robot",
+      "buttonText": "Snap to robot1"
+    },
+    "CallService!1zkkkpm": {
+      "requestPayload": "{}",
+      "layout": "vertical",
+      "timeoutSeconds": 10,
+      "serviceName": "/robot2/snap_to_robot_pose",
+      "editingMode": false,
+      "foxglovePanelTitle": "Snap to robot",
+      "buttonText": "Snap to robot2"
+    },
+    "3D!18i6zy7": {
+      "layers": {
+        "845139cb-26bc-40b3-8161-8ab60af4baf5": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Grid",
+          "instanceId": "845139cb-26bc-40b3-8161-8ab60af4baf5",
+          "layerId": "foxglove.Grid",
+          "size": 16,
+          "divisions": 10,
+          "lineWidth": 1,
+          "color": "#248eff",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "order": 1
+        },
+        "54705510-3ba4-4912-996c-decbb17b5ed4": {
+          "displayMode": "auto",
+          "fallbackColor": "#ffffff",
+          "showAxis": false,
+          "axisScale": 1,
+          "showOutlines": true,
+          "opacity": 0.24,
+          "visible": true,
+          "frameLocked": true,
+          "instanceId": "54705510-3ba4-4912-996c-decbb17b5ed4",
+          "label": "URDF",
+          "layerId": "foxglove.Urdf",
+          "sourceType": "url",
+          "url": "http://lighthouse:8000/robot_description/urdf/fr3_robotiq.urdf",
+          "filePath": "",
+          "parameter": "/robot_state_publisher.robot_description",
+          "topic": "/robot_description",
+          "framePrefix": "robot1/",
+          "order": 2,
+          "links": {
+            "panda_link0": {
+              "visible": true
+            },
+            "panda_leftfinger": {
+              "visible": true
+            },
+            "panda_hand": {
+              "visible": true
+            },
+            "panda_link8": {
+              "visible": true
+            },
+            "panda_link7": {
+              "visible": true
+            },
+            "panda_link6": {
+              "visible": true
+            },
+            "panda_link5": {
+              "visible": true
+            },
+            "panda_link4": {
+              "visible": true
+            },
+            "panda_link3": {
+              "visible": true
+            },
+            "panda_link1": {
+              "visible": true
+            },
+            "panda_link2": {
+              "visible": true
+            }
+          },
+          "controlMode": "transforms",
+          "jointStatesTopic": "/robot2/joint_states"
+        },
+        "3e909c4e-8235-438a-92a8-33fe3ce8aa30": {
+          "displayMode": "auto",
+          "fallbackColor": "#ffffff",
+          "showAxis": false,
+          "axisScale": 1,
+          "showOutlines": true,
+          "opacity": 0.24,
+          "visible": true,
+          "frameLocked": true,
+          "instanceId": "3e909c4e-8235-438a-92a8-33fe3ce8aa30",
+          "label": "URDF",
+          "layerId": "foxglove.Urdf",
+          "sourceType": "url",
+          "url": "http://lighthouse:8000/robot_description/urdf/fr3_robotiq.urdf",
+          "filePath": "",
+          "parameter": "",
+          "topic": "",
+          "framePrefix": "robot2/",
+          "order": 3
+        }
+      },
+      "cameraState": {
+        "distance": 3.321667679727229,
+        "perspective": true,
+        "phi": 51.53670328833617,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOffset": [
+          -0.3488908628418984,
+          0.22715830831461772,
+          0.18652441305177733
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "thetaOffset": -153.88508921759959,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {
+        "transforms": {
+          "visible": true,
+          "lineWidth": 1.7,
+          "axisSize": 0.05,
+          "labelSize": 0.02,
+          "editable": false,
+          "enablePreloading": true
+        }
+      },
+      "transforms": {
+        "frame:panda_link1": {
+          "rpyCoefficient": [
+            0,
+            0,
+            -45.7
+          ],
+          "visible": true
+        },
+        "frame:panda_link2": {
+          "rpyCoefficient": [
+            0,
+            0,
+            -43.199999999999996
+          ],
+          "visible": true
+        },
+        "frame:panda_link3": {
+          "rpyCoefficient": [
+            0,
+            0,
+            -8.099999999999998
+          ],
+          "visible": true
+        },
+        "frame:panda_link4": {
+          "rpyCoefficient": [
+            0,
+            0,
+            -110.8
+          ],
+          "visible": true
+        },
+        "frame:panda_link5": {
+          "rpyCoefficient": [
+            0,
+            0,
+            -34.3
+          ],
+          "visible": true
+        },
+        "frame:panda_link6": {
+          "rpyCoefficient": [
+            0,
+            0,
+            48
+          ],
+          "visible": true
+        },
+        "frame:panda_link7": {
+          "rpyCoefficient": [
+            0,
+            0,
+            -33.49999999999999
+          ],
+          "visible": true
+        },
+        "frame:panda_leftfinger": {
+          "xyzOffset": [
+            0,
+            -0.001,
+            0
+          ],
+          "visible": true
+        },
+        "frame:panda_rightfinger": {
+          "xyzOffset": [
+            0,
+            0.001,
+            0
+          ],
+          "visible": true
+        },
+        "frame:panda_link0": {
+          "visible": true
+        },
+        "frame:camera_frame": {
+          "visible": false
+        },
+        "frame:world": {
+          "visible": true
+        },
+        "frame:end_effector_frame": {
+          "visible": true
+        },
+        "frame:panda_hand": {
+          "visible": true
+        },
+        "frame:panda_link8": {
+          "visible": true
+        },
+        "frame:robot1/panda_hand": {
+          "visible": true
+        },
+        "frame:robot2/panda_hand": {
+          "visible": true
+        },
+        "frame:robot2/panda_link8": {
+          "visible": true
+        },
+        "frame:robot2/end_effector_frame": {
+          "visible": true
+        },
+        "frame:robot2/panda_link7": {
+          "visible": true
+        },
+        "frame:robot1/panda_rightfinger": {
+          "xyzOffset": [
+            null,
+            null,
+            null
+          ]
+        },
+        "frame:robot1/panda_link3": {
+          "rpyCoefficient": [
+            0,
+            0,
+            49.00000000000001
+          ]
+        },
+        "frame:robot1/panda_link4": {
+          "rpyCoefficient": [
+            0,
+            0,
+            3.9992454100131463
+          ]
+        },
+        "frame:robot1/base": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link0": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link0_accelerometer_bottom": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link0_accelerometer_top": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link1": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link1_accelerometer_bottom": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link1_accelerometer_top": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link2": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link2_accelerometer_bottom": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link2_accelerometer_top": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link3": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link3_accelerometer_bottom": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link3_accelerometer_top": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link4": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link4_accelerometer_bottom": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link4_accelerometer_top": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link5": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link5_accelerometer_bottom": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link5_accelerometer_top": {
+          "visible": false
+        },
+        "frame:robot1/fr3_link6": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link7": {
+          "visible": true
+        },
+        "frame:robot1/fr3_link8": {
+          "visible": true
+        },
+        "frame:robot1/fr3_hand": {
+          "visible": false
+        },
+        "frame:robot1/fr3_hand_tcp": {
+          "visible": false
+        }
+      },
+      "topics": {
+        "/landmark_array": {
+          "visible": false
+        },
+        "/camera/image_raw": {
+          "visible": false
+        },
+        "/initialpose": {
+          "visible": false
+        },
+        "/robot_description": {
+          "visible": false
+        },
+        "/landmark_array_filtered": {
+          "visible": false,
+          "showOutlines": true
+        },
+        "/test_marker_array": {
+          "visible": false
+        },
+        "/landmark_marker_array": {
+          "visible": false
+        },
+        "/landmark_array_filtered_markers": {
+          "visible": false
+        },
+        "/retarget_marker": {
+          "visible": true,
+          "namespaces": {
+            "right": {
+              "visible": false
+            },
+            "left": {
+              "visible": false
+            },
+            "right_arm_tether_points": {
+              "visible": true
+            },
+            "filtered_landmark_linkages": {
+              "visible": true
+            },
+            "left_arm_tether_points": {
+              "visible": true
+            }
+          }
+        },
+        "/retarget_points_left": {
+          "visible": false
+        },
+        "/retarget_points_right": {
+          "visible": false
+        },
+        "/optitrack/poses": {
+          "visible": false,
+          "axisScale": 0.05
+        },
+        "/optitrack/landmark_visualization": {
+          "visible": false
+        },
+        "/NS_1/franka/robot_tether_points": {
+          "visible": false
+        },
+        "/robot1/NS_1/franka/robot_tether_points": {
+          "visible": true,
+          "color": "#3724b3ff"
+        },
+        "/robot2/NS_1/franka/robot_tether_points": {
+          "visible": true,
+          "color": "#39b565ff"
+        },
+        "/robot1/franka_robot_state_broadcaster/current_pose": {
+          "visible": false
+        },
+        "/vmc1/robot/tether_points": {
+          "visible": true
+        },
+        "/vmc2/robot/tether_points": {
+          "visible": true
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "imageMode": {},
+      "followTf": "world",
+      "synchronize": false
+    },
+    "CallService!14irhmf": {
+      "requestPayload": "{}",
+      "layout": "vertical",
+      "timeoutSeconds": 10,
+      "serviceName": "/teleop_toggle",
+      "editingMode": true,
+      "foxglovePanelTitle": "Teleop On/Off",
+      "buttonText": "Teleop Toggle"
+    },
+    "CallService!24xe7xq": {
+      "requestPayload": "{}",
+      "layout": "horizontal",
+      "timeoutSeconds": 10,
+      "serviceName": "/rosbag_recorder/toggle_recording",
+      "foxglovePanelTitle": "Set rotation"
+    },
+    "Publish!1529deo": {
+      "buttonText": "Publish",
+      "buttonTooltip": "",
+      "advancedView": true,
+      "value": "{\n  \"layout\": {\n    \"dim\": [\n      {\n        \"label\": \"\",\n        \"size\": 0,\n        \"stride\": 0\n      }\n    ],\n    \"data_offset\": 0\n  },\n  \"data\": [\n    0.9, 0, 0.4\n  ]\n}",
+      "topicName": "robot2",
+      "datatype": "std_msgs/msg/Float64MultiArray",
+      "foxglovePanelTitle": "Snap to robot2"
+    },
+    "3D!3c76xbr": {
+      "cameraState": {
+        "distance": 1.7948966386163763,
+        "perspective": true,
+        "phi": 51.328090462169996,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOffset": [
+          0.6158053998308181,
+          -0.330851118403036,
+          -2.4435359679123973e-18
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "thetaOffset": -71.03032428551047,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {
+        "transforms": {
+          "visible": false,
+          "axisSize": 0.06,
+          "labelSize": 0.05,
+          "lineWidth": 1
+        }
+      },
+      "transforms": {
+        "frame:fr3_link1": {
+          "rpyCoefficient": [
+            0,
+            0,
+            6.3
+          ]
+        },
+        "frame:fr3_link2": {
+          "rpyCoefficient": [
+            0,
+            0,
+            100
+          ]
+        },
+        "frame:fr3_link3": {
+          "rpyCoefficient": [
+            0,
+            0,
+            -166
+          ]
+        },
+        "frame:fr3_link4": {
+          "rpyCoefficient": [
+            0,
+            0,
+            -36.400000000000006
+          ]
+        },
+        "frame:fr3_link7": {
+          "rpyCoefficient": [
+            0,
+            0,
+            66.69999999999999
+          ]
+        },
+        "frame:fr3_link6": {
+          "rpyCoefficient": [
+            0,
+            0,
+            79.8
+          ]
+        },
+        "frame:fr3_link5": {
+          "rpyCoefficient": [
+            0,
+            0,
+            160
+          ]
+        },
+        "frame:panda_leftfinger": {},
+        "frame:panda_rightfinger": {},
+        "frame:panda_link1": {},
+        "frame:panda_link2": {},
+        "frame:panda_link3": {},
+        "frame:panda_link4": {},
+        "frame:panda_link5": {},
+        "frame:panda_link6": {},
+        "frame:panda_link7": {},
+        "frame:panda_link0": {
+          "visible": true
+        }
+      },
+      "topics": {
+        "/robot_description": {
+          "visible": false
+        },
+        "/optitrack/landmark_visualization": {
+          "visible": true
+        },
+        "/optitrack/poses": {
+          "visible": true,
+          "axisScale": 0.06
+        },
+        "/robot1/NS_1/franka/robot_tether_points": {
+          "visible": false
+        },
+        "/freemocap/landmark_visualization": {
+          "visible": true,
+          "namespaces": {
+            "opti_landmarks": {
+              "visible": true
+            }
+          },
+          "showOutlines": true
+        },
+        "/freemocap/landmarks": {
+          "visible": false
+        }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "drawBehind": false,
+          "frameLocked": true,
+          "label": "Grid",
+          "instanceId": "b0622b96-12ab-4a5a-9ccd-378167e40c22",
+          "layerId": "foxglove.Grid",
+          "size": 10,
+          "divisions": 10,
+          "lineWidth": 1,
+          "color": "#248eff",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "1e985858-17df-442a-8288-b04922000629": {
+          "displayMode": "auto",
+          "fallbackColor": "#ffffff",
+          "showAxis": false,
+          "axisScale": 0.5,
+          "showOutlines": true,
+          "opacity": 1,
+          "visible": false,
+          "frameLocked": true,
+          "instanceId": "1e985858-17df-442a-8288-b04922000629",
+          "label": "URDF",
+          "layerId": "foxglove.Urdf",
+          "sourceType": "url",
+          "url": "https://raw.githubusercontent.com/Cambridge-Control-Lab/VMRobotControl.jl/refs/heads/main/URDFs/franka_description/urdfs/fr3.urdf",
+          "filePath": "",
+          "parameter": "",
+          "topic": "",
+          "framePrefix": "",
+          "order": 1
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "imageMode": {},
+      "synchronize": false,
+      "followTf": "freemocap_frame",
+      "fixedFrame": "freemocap_frame"
+    },
+    "Image!3mnp456": {
+      "cameraState": {
+        "distance": 20,
+        "perspective": true,
+        "phi": 60,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOffset": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "thetaOffset": 45,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {
+        "frame:panda_leftfinger": {},
+        "frame:panda_rightfinger": {},
+        "frame:panda_link1": {},
+        "frame:panda_link2": {},
+        "frame:panda_link3": {},
+        "frame:panda_link4": {},
+        "frame:panda_link5": {},
+        "frame:panda_link6": {},
+        "frame:panda_link7": {}
+      },
+      "topics": {},
+      "layers": {},
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "imageMode": {
+        "imageTopic": "/D405/camera_d405/color/image_raw/compressed",
+        "rectifyImage": true,
+        "colorMode": "colormap",
+        "calibrationTopic": "/D405/camera_d405/color/camera_info"
+      },
+      "synchronize": false
+    },
+    "Image!4iq6nrt": {
+      "cameraState": {
+        "distance": 20,
+        "perspective": true,
+        "phi": 60,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOffset": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "thetaOffset": 60,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "synchronize": false,
+      "imageMode": {
+        "imageTopic": "/D415/camera_d415/color/image_raw/compressed",
+        "calibrationTopic": "/D415/camera_d415/color/camera_info"
+      }
+    },
+    "CallService!4crr4jb": {
+      "requestPayload": "{}",
+      "layout": "vertical",
+      "timeoutSeconds": 10,
+      "serviceName": "/reset_env",
+      "buttonText": "reset env",
+      "editingMode": false
+    },
+    "TopicGraph!50xefn": {},
+    "TransformTree!1no7rr4": {}
+  },
+  "globalVariables": {
+    "rotationValue": 129
+  },
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "row",
+    "first": "Plot!4g5orrz",
+    "second": {
+      "first": {
+        "first": {
+          "first": {
+            "first": {
+              "first": "RawMessages!4955bov",
+              "second": "RawMessages!1s4qq2c",
+              "direction": "row",
+              "splitPercentage": 60.52696962381492
+            },
+            "second": {
+              "first": "CallService!1xqgjxe",
+              "second": "CallService!1zkkkpm",
+              "direction": "row"
+            },
+            "direction": "column",
+            "splitPercentage": 70.2127659574468
+          },
+          "second": "3D!18i6zy7",
+          "direction": "row",
+          "splitPercentage": 53.04781157859425
+        },
+        "second": {
+          "first": {
+            "first": {
+              "first": "CallService!14irhmf",
+              "second": "CallService!24xe7xq",
+              "direction": "row"
+            },
+            "second": "Publish!1529deo",
+            "direction": "column",
+            "splitPercentage": 59.759978491489385
+          },
+          "second": "3D!3c76xbr",
+          "direction": "row",
+          "splitPercentage": 70.74148296593187
+        },
+        "direction": "column",
+        "splitPercentage": 60.530270389558524
+      },
+      "second": {
+        "first": {
+          "first": {
+            "first": "Image!3mnp456",
+            "second": "Image!4iq6nrt",
+            "direction": "column"
+          },
+          "second": "CallService!4crr4jb",
+          "direction": "row",
+          "splitPercentage": 81.14942528735632
+        },
+        "second": {
+          "first": "TopicGraph!50xefn",
+          "second": "TransformTree!1no7rr4",
+          "direction": "column",
+          "splitPercentage": 56.69857706531054
+        },
+        "direction": "column",
+        "splitPercentage": 58.50487540628385
+      },
+      "direction": "row",
+      "splitPercentage": 56.116504854368934
+    },
+    "splitPercentage": 42.5614489003881
+  }
+}
