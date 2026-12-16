@@ -119,6 +119,7 @@ RUN pip3 install --no-cache-dir \
     mani_skill \
     torch \
     torchvision \
+    "timm>=1.0.20" \
     fastapi \
     uvicorn \
     plotly \
