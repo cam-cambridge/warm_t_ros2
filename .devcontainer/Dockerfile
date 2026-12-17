@@ -112,6 +112,8 @@ ENV DEBIAN_FRONTEND=dialog
 # install pip packages
 RUN python3 -m pip install --no-cache-dir --upgrade pip
 
+RUN pip3 install --no-cache-dir --ignore-installed "sympy>=1.13.3"
+
 RUN pip3 install --no-cache-dir \
     ipython \
     ipykernel \
@@ -130,7 +132,7 @@ RUN pip3 install --no-cache-dir \
     mujoco \
     pyserial \
     pymodbus \
-    mediapipe==0.10.14 \
+    mediapipe==0.10.35 \
     websockets \
     pybullet \
     pupil-apriltags
@@ -218,5 +220,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     git clone https://github.com/enactic/openarm_description.git && \
     git clone https://github.com/enactic/openarm_can.git && \
     apt update && \
+    python3 -m pip install --no-cache-dir "setuptools<81" && \
+    python3 -c "import pkg_resources" && \
     rosdep install --from-paths /franka_ros2_ws/src /sciurus_ros2_ws/src /openarm_ros2_ws/src --ignore-src --rosdistro humble -y && \
     rm -rf /franka_ros2_ws /sciurus_ros2_ws /openarm_ros2_ws

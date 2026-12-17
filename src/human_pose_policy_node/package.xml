@@ -7,7 +7,7 @@
   <maintainer email="you@example.com">Phantom Ops</maintainer>
   <license>Apache-2.0</license>
 
-  <buildtool_depend>ament_python</buildtool_depend>
+  <build_depend>python3-setuptools</build_depend>
 
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
