@@ -87,6 +87,17 @@ def _launch_setup(context, *args, **kwargs):
                     "eef_frame_y_vector": _parse_float_list(cfg("eef_frame_y_vector")),
                     "eef_only_mode": _parse_bool(cfg("eef_only_mode")),
                     "robot_tether_publish_hz": float(cfg("robot_tether_publish_hz")),
+                    "publish_arm_tether_points": _parse_bool(
+                        cfg("publish_arm_tether_points")
+                    ),
+                    "arm_tether_points_topic": cfg("arm_tether_points_topic"),
+                    "arm_tether_publish_hz": float(cfg("arm_tether_publish_hz")),
+                    "arm_tether_action_horizon": int(cfg("arm_tether_action_horizon")),
+                    "publish_arm_tether_vis": _parse_bool(
+                        cfg("publish_arm_tether_vis")
+                    ),
+                    "arm_tether_vis_topic": cfg("arm_tether_vis_topic"),
+                    "arm_tether_vis_frame": cfg("arm_tether_vis_frame"),
                     "use_sim_time": _parse_bool(cfg("use_sim_time")),
                 }
             ],
@@ -338,6 +349,41 @@ def generate_launch_description():
                 "robot_tether_publish_hz",
                 default_value="20.0",
                 description="Robot tether point publishing frequency (Hz; <=0 publishes per inference step).",
+            ),
+            DeclareLaunchArgument(
+                "publish_arm_tether_points",
+                default_value="true",
+                description="Publish predicted trajectory one element at a time as Float64MultiArray.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_points_topic",
+                default_value="/vmc2/arm/tether_points",
+                description="Target arm tether points Float64MultiArray topic.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_publish_hz",
+                default_value="20.0",
+                description="Publishing frequency (Hz) for stepping through trajectory elements one at a time.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_action_horizon",
+                default_value="0",
+                description="Number of elements to publish per predicted trajectory before switching to the newest trajectory (0 = full pred_horizon).",
+            ),
+            DeclareLaunchArgument(
+                "publish_arm_tether_vis",
+                default_value="true",
+                description="Publish single-step arm tether points MarkerArray visualization (matching phantom_ops_retarget_node).",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_vis_topic",
+                default_value="retarget_marker",
+                description="Visualization MarkerArray topic for predicted arm tether points.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_vis_frame",
+                default_value="",
+                description="TF frame_id for arm tether visualization markers (default: <robot_namespace>/world).",
             ),
             DeclareLaunchArgument(
                 "use_sim_time",

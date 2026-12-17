@@ -46,6 +46,7 @@ from std_msgs.msg import (
     MultiArrayLayout,
     String,
 )
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 from urdf_parser_py.urdf import URDF
 from visualization_msgs.msg import Marker, MarkerArray
@@ -60,6 +61,10 @@ DEFAULT_CAM0_TOPIC = "/in_hand_camera/image_raw/compressed"
 DEFAULT_CAM1_TOPIC = "/third_person_camera/image_raw/compressed"
 DEFAULT_JOINT_STATE_TOPIC = "/robot2/franka/joint_states"
 DEFAULT_OUTPUT_TOPIC = "/human_pose_trajectory"
+DEFAULT_ARM_TETHER_POINTS_TOPIC = "/vmc2/arm/tether_points"
+DEFAULT_ARM_TETHER_VIS_TOPIC = "retarget_marker"
+DEFAULT_ARM_TETHER_PUBLISH_HZ = 20.0
+DEFAULT_ARM_TETHER_ACTION_HORIZON = 0
 DEFAULT_ROBOT_NAMESPACE = "robot2"
 DEFAULT_ROBOT_SIDE = "right"
 DEFAULT_ROBOT_TETHER_SOURCE_FRAME = "world"
@@ -142,6 +147,120 @@ class JointStateFIFO:
         )
         diff_ns = abs(best_entry.timestamp_ns - target_timestamp_ns)
         return best_entry, diff_ns, len(snapshot)
+
+
+class TrajectoryStepQueue:
+    """Thread-safe queue for publishing a predicted trajectory one step at a time.
+
+    Buffers the most recent predicted trajectory chunk of shape (T, N, 3) and
+    yields one single-step pose (N, 3) per pop. When the active chunk finishes
+    (after `action_horizon` steps, or all `T` steps when `action_horizon == 0`),
+    it refills from the newest unconsumed trajectory chunk if one is available.
+    """
+
+    def __init__(self, action_horizon: int = 0) -> None:
+        if action_horizon < 0:
+            raise ValueError(f"action_horizon must be >= 0, got {action_horizon}")
+        self._action_horizon = int(action_horizon)
+        self._lock = threading.Lock()
+        self._active_steps: deque[np.ndarray] = deque()
+        self._pending_traj: np.ndarray | None = None
+        self._pending_seq: int = 0
+        self._loaded_seq: int = 0
+
+    def update_trajectory(self, traj_xyz: np.ndarray) -> None:
+        arr = np.asarray(traj_xyz, dtype=np.float64)
+        if arr.ndim != 3 or arr.shape[0] < 1 or arr.shape[2] != 3:
+            raise ValueError(
+                f"Expected trajectory of shape (T, N, 3) with T >= 1, got {arr.shape}"
+            )
+        with self._lock:
+            self._pending_traj = arr.copy()
+            self._pending_seq += 1
+
+    def pop_next_step(self) -> np.ndarray | None:
+        with self._lock:
+            if not self._active_steps:
+                if (
+                    self._pending_traj is None
+                    or self._pending_seq == self._loaded_seq
+                ):
+                    return None
+                n_steps = (
+                    min(self._action_horizon, self._pending_traj.shape[0])
+                    if self._action_horizon > 0
+                    else self._pending_traj.shape[0]
+                )
+                for i in range(n_steps):
+                    self._active_steps.append(self._pending_traj[i])
+                self._loaded_seq = self._pending_seq
+            return self._active_steps.popleft()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._active_steps)
+
+
+def _build_arm_tether_points_msg(
+    pose_xyz: np.ndarray, *, eef_only_mode: bool = False
+) -> Float64MultiArray:
+    """Build a Float64MultiArray target tether message matching phantom_ops_retarget_node.
+
+    Matches PhantomOpsRetarget._cb_landmarks: a Float64MultiArray with default layout
+    and flat data [x0, y0, z0, x1, y1, z1, ...].
+    """
+    pts = np.asarray(pose_xyz, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 3:
+        raise ValueError(f"Expected single-step pose of shape (N, 3), got {pts.shape}")
+    if eef_only_mode:
+        pts = pts[-3:]
+    msg = Float64MultiArray()
+    msg.data = pts.reshape(-1).tolist()
+    return msg
+
+
+def _build_arm_tether_vis_marker_array(
+    stamp: Any,
+    pose_xyz: np.ndarray,
+    *,
+    frame_id: str,
+    side: str,
+    eef_only_mode: bool = False,
+) -> MarkerArray:
+    """Build a MarkerArray visualizing single-step arm tether points like phantom_ops_retarget_node."""
+    pts = np.asarray(pose_xyz, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 3:
+        raise ValueError(f"Expected single-step pose of shape (N, 3), got {pts.shape}")
+    if eef_only_mode:
+        pts = pts[-3:]
+
+    ma = MarkerArray()
+    for i, point in enumerate(pts):
+        m = Marker()
+        m.header = Header()
+        m.header.stamp = stamp
+        m.header.frame_id = frame_id
+        m.type = Marker.SPHERE
+        m.action = Marker.ADD
+        m.scale.x = 0.04
+        m.scale.y = 0.04
+        m.scale.z = 0.04
+        m.color.a = 1.0
+        if "left" in side:
+            m.color.r = 1.0
+            m.color.g = 0.5
+            m.color.b = 0.0
+        else:
+            m.color.r = 0.0
+            m.color.g = 0.5
+            m.color.b = 1.0
+        m.ns = f"{side}_arm_tether_points"
+        m.id = i
+        m.pose.position.x = float(point[0])
+        m.pose.position.y = float(point[1])
+        m.pose.position.z = float(point[2])
+        ma.markers.append(m)
+    return ma
 
 
 def _stamp_to_ns(stamp: Any, fallback_ns: int) -> int:
@@ -534,6 +653,35 @@ class HumanPosePolicyNode(Node):
             "robot_tether_publish_hz",
             float(cli_defaults["robot_tether_publish_hz"]),
         )
+        # Step-by-step arm tether target publishing parameters (matching phantom_ops_retarget_node)
+        self.declare_parameter(
+            "publish_arm_tether_points",
+            bool(cli_defaults["publish_arm_tether_points"]),
+        )
+        self.declare_parameter(
+            "arm_tether_points_topic",
+            str(cli_defaults["arm_tether_points_topic"]),
+        )
+        self.declare_parameter(
+            "arm_tether_publish_hz",
+            float(cli_defaults["arm_tether_publish_hz"]),
+        )
+        self.declare_parameter(
+            "arm_tether_action_horizon",
+            int(cli_defaults["arm_tether_action_horizon"]),
+        )
+        self.declare_parameter(
+            "publish_arm_tether_vis",
+            bool(cli_defaults["publish_arm_tether_vis"]),
+        )
+        self.declare_parameter(
+            "arm_tether_vis_topic",
+            str(cli_defaults["arm_tether_vis_topic"]),
+        )
+        self.declare_parameter(
+            "arm_tether_vis_frame",
+            str(cli_defaults["arm_tether_vis_frame"]),
+        )
 
         # Read resolved parameter values
         policy_ckpt_str = str(self.get_parameter("policy_ckpt").value).strip()
@@ -647,6 +795,39 @@ class HumanPosePolicyNode(Node):
         self.eef_only_mode = bool(self.get_parameter("eef_only_mode").value)
         self.robot_tether_publish_hz = float(
             self.get_parameter("robot_tether_publish_hz").value
+        )
+        # Step-by-step arm tether target publishing config (matching phantom_ops_retarget_node)
+        self.publish_arm_tether_points = bool(
+            self.get_parameter("publish_arm_tether_points").value
+        )
+        self.arm_tether_points_topic = (
+            str(self.get_parameter("arm_tether_points_topic").value).strip()
+            or DEFAULT_ARM_TETHER_POINTS_TOPIC
+        )
+        self.arm_tether_publish_hz = float(
+            self.get_parameter("arm_tether_publish_hz").value
+        )
+        self.arm_tether_action_horizon = int(
+            self.get_parameter("arm_tether_action_horizon").value
+        )
+        if self.arm_tether_action_horizon < 0:
+            raise ValueError(
+                f"arm_tether_action_horizon must be >= 0, got {self.arm_tether_action_horizon}"
+            )
+        self.publish_arm_tether_vis = bool(
+            self.get_parameter("publish_arm_tether_vis").value
+        )
+        self.arm_tether_vis_topic = (
+            str(self.get_parameter("arm_tether_vis_topic").value).strip()
+            or DEFAULT_ARM_TETHER_VIS_TOPIC
+        )
+        arm_tether_vis_frame_param = str(
+            self.get_parameter("arm_tether_vis_frame").value
+        ).strip()
+        self.arm_tether_vis_frame = (
+            arm_tether_vis_frame_param
+            if arm_tether_vis_frame_param
+            else _qualify_frame(self.robot_namespace, "world")
         )
 
         if self.timestamp_match_mode not in ("midpoint", "cam0", "cam1", "latest"):
@@ -841,6 +1022,34 @@ class HumanPosePolicyNode(Node):
             data_offset=0,
         )
 
+        # Step-by-step arm tether points publisher & visualization (matching phantom_ops_retarget_node)
+        self._teleop_gate_lock = threading.Lock()
+        self.teleop_gate = False
+        self.teleop_gate_srv = self.create_service(
+            Trigger, "teleop_toggle", self.teleop_gate_callback
+        )
+        self._arm_tether_pub = None
+        self._arm_tether_vis_pub = None
+        self._arm_tether_timer = None
+        self._arm_tether_queue = TrajectoryStepQueue(
+            action_horizon=self.arm_tether_action_horizon
+        )
+        if self.publish_arm_tether_points:
+            self._arm_tether_pub = self.create_publisher(
+                Float64MultiArray, self.arm_tether_points_topic, QoSProfile(depth=10)
+            )
+        if self.publish_arm_tether_vis:
+            self._arm_tether_vis_pub = self.create_publisher(
+                MarkerArray, self.arm_tether_vis_topic, QoSProfile(depth=10)
+            )
+        if (
+            self.publish_arm_tether_points or self.publish_arm_tether_vis
+        ) and self.arm_tether_publish_hz > 0.0:
+            self._arm_tether_timer = self.create_timer(
+                1.0 / self.arm_tether_publish_hz,
+                self._publish_next_arm_tether_step,
+            )
+
         # Robot tether point publisher (same MarkerArray format/TF logic as phantom_ops_retarget_node)
         self._tf_buffer: Buffer | None = None
         self._tf_listener: TransformListener | None = None
@@ -875,6 +1084,8 @@ class HumanPosePolicyNode(Node):
             f"cam1={self.cam1_topic} ({'CompressedImage' if cam1_compressed else 'Image'}) | "
             f"joint={self.joint_state_topic} (fifo={self.joint_fifo_size}) | "
             f"pub={self.output_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}x{self.num_points}x{self.point_dim}) | "
+            f"arm_tether={'OFF' if not self.publish_arm_tether_points else f'{self.arm_tether_points_topic} (Float64MultiArray, hz={self.arm_tether_publish_hz:.1f}, horizon={self.arm_tether_action_horizon or self.cfg.pred_horizon}, teleop_gate=closed)'} | "
+            f"arm_tether_vis={'OFF' if not self.publish_arm_tether_vis else f'{self.arm_tether_vis_topic} (MarkerArray, frame={self.arm_tether_vis_frame})'} | "
             f"robot_tether={'OFF' if not self.publish_robot_tether_points else f'{self.robot_tether_points_topic} (ns={self.robot_namespace}, side={self.robot_side})'} | "
             f"loop={self.inference_hz:.1f}Hz ddim_steps={self.num_inference_steps} "
             f"amp={'bf16' if self.amp_dtype is not None else 'fp32'}"
@@ -1250,6 +1461,45 @@ class HumanPosePolicyNode(Node):
             msg.data = traj_xyz.astype(np.float32, copy=False).reshape(-1).tolist()
         self._traj_pub.publish(msg)
 
+    def teleop_gate_callback(
+        self, request: Trigger.Request, response: Trigger.Response
+    ) -> Trigger.Response:
+        del request
+        with self._teleop_gate_lock:
+            self.teleop_gate = not self.teleop_gate
+            new_state = "opened" if self.teleop_gate else "closed"
+        self.get_logger().info(f"Teleop gate {new_state}.")
+        response.success = True
+        response.message = f"Teleop gate {new_state}"
+        return response
+
+    def _publish_next_arm_tether_step(self) -> None:
+        if not (self.publish_arm_tether_points or self.publish_arm_tether_vis):
+            return
+        step_xyz = self._arm_tether_queue.pop_next_step()
+        if step_xyz is None:
+            return
+        with self._teleop_gate_lock:
+            teleop_open = self.teleop_gate
+        if (
+            teleop_open
+            and self.publish_arm_tether_points
+            and self._arm_tether_pub is not None
+        ):
+            msg = _build_arm_tether_points_msg(
+                step_xyz, eef_only_mode=self.eef_only_mode
+            )
+            self._arm_tether_pub.publish(msg)
+        if self.publish_arm_tether_vis and self._arm_tether_vis_pub is not None:
+            vis_msg = _build_arm_tether_vis_marker_array(
+                self.get_clock().now().to_msg(),
+                step_xyz,
+                frame_id=self.arm_tether_vis_frame,
+                side=self.robot_side,
+                eef_only_mode=self.eef_only_mode,
+            )
+            self._arm_tether_vis_pub.publish(vis_msg)
+
     def _inference_loop(self) -> None:
         period_sec = (1.0 / self.inference_hz) if self.inference_hz > 0.0 else 0.0
         last_wait_log = 0.0
@@ -1341,10 +1591,14 @@ class HumanPosePolicyNode(Node):
                     torch.cuda.synchronize(self.device)
                 infer_ms = (time.perf_counter() - infer_t0) * 1000.0
 
-                # 5. Publish Cartesian trajectory as MultiArray
+                # 5. Publish Cartesian trajectory as MultiArray and queue for step-by-step arm tether publishing
                 if self._stop_event.is_set() or not rclpy.ok():
                     break
                 self._publish_trajectory(traj_xyz)
+                if self.publish_arm_tether_points or self.publish_arm_tether_vis:
+                    self._arm_tether_queue.update_trajectory(traj_xyz)
+                    if self.arm_tether_publish_hz <= 0.0:
+                        self._publish_next_arm_tether_step()
                 if self.publish_robot_tether_points and self.robot_tether_publish_hz <= 0.0:
                     self._publish_robot_tether_points()
 
@@ -1555,6 +1809,47 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
         default=DEFAULT_ROBOT_TETHER_PUBLISH_HZ,
         help="Timer rate (Hz) for publishing robot tether points (<=0 publishes per inference step).",
     )
+    # Step-by-step arm tether target publishing options (matching phantom_ops_retarget_node)
+    parser.add_argument(
+        "--disable-arm-tether-points",
+        action="store_true",
+        help="Disable publishing single-step target tether points to arm_tether_points_topic.",
+    )
+    parser.add_argument(
+        "--arm-tether-points-topic",
+        type=str,
+        default=DEFAULT_ARM_TETHER_POINTS_TOPIC,
+        help="Topic for single-step Float64MultiArray target tether points (default: /vmc2/arm/tether_points).",
+    )
+    parser.add_argument(
+        "--arm-tether-publish-hz",
+        type=float,
+        default=DEFAULT_ARM_TETHER_PUBLISH_HZ,
+        help="Timer rate (Hz) for publishing trajectory elements one at a time (<=0 publishes one step per inference).",
+    )
+    parser.add_argument(
+        "--arm-tether-action-horizon",
+        type=int,
+        default=DEFAULT_ARM_TETHER_ACTION_HORIZON,
+        help="Steps to publish from each predicted trajectory before switching to the newest trajectory (0 = full pred_horizon).",
+    )
+    parser.add_argument(
+        "--disable-arm-tether-vis",
+        action="store_true",
+        help="Disable publishing MarkerArray visualization of single-step arm tether points.",
+    )
+    parser.add_argument(
+        "--arm-tether-vis-topic",
+        type=str,
+        default=DEFAULT_ARM_TETHER_VIS_TOPIC,
+        help="Topic for MarkerArray visualization of arm tether points (default: retarget_marker).",
+    )
+    parser.add_argument(
+        "--arm-tether-vis-frame",
+        type=str,
+        default="",
+        help="TF frame_id for arm tether visualization markers (default: <robot_namespace>/world).",
+    )
     return parser.parse_args(argv)
 
 
@@ -1602,6 +1897,13 @@ def main(argv: list[str] | None = None) -> None:
         "eef_frame_y_vector": _parse_float_vec3(args.eef_frame_y_vector),
         "eef_only_mode": args.eef_only_mode,
         "robot_tether_publish_hz": args.robot_tether_publish_hz,
+        "publish_arm_tether_points": not args.disable_arm_tether_points,
+        "arm_tether_points_topic": args.arm_tether_points_topic,
+        "arm_tether_publish_hz": args.arm_tether_publish_hz,
+        "arm_tether_action_horizon": args.arm_tether_action_horizon,
+        "publish_arm_tether_vis": not args.disable_arm_tether_vis,
+        "arm_tether_vis_topic": args.arm_tether_vis_topic,
+        "arm_tether_vis_frame": args.arm_tether_vis_frame,
     }
 
     rclpy.init(args=raw_argv)

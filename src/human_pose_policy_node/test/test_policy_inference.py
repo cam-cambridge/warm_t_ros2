@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import io
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 from builtin_interfaces.msg import Time
 from PIL import Image as PILImage
+from std_msgs.msg import Float64MultiArray
+from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker
 
 from human_pose_policy_node.policy_inference_node import (
     CameraFrame,
+    HumanPosePolicyNode,
     JointStateFIFO,
+    TrajectoryStepQueue,
+    _build_arm_tether_points_msg,
+    _build_arm_tether_vis_marker_array,
     _build_robot_tether_marker_array,
     _compute_eef_tether_points,
     _decode_and_resize_frame,
@@ -194,6 +202,148 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
         self.assertEqual(_parse_float_vec3("0.0, 0.0, 0.1"), [0.0, 0.0, 0.1])
         self.assertEqual(_parse_float_vec3("-1.0 0.0 0.0"), [-1.0, 0.0, 0.0])
         self.assertEqual(_parse_string_list("fr3_link0 fr3_link1"), ["fr3_link0", "fr3_link1"])
+
+    def test_trajectory_step_queue_and_arm_tether_msg(self) -> None:
+        # Full-trajectory playback (action_horizon=0) steps one element at a time
+        queue = TrajectoryStepQueue(action_horizon=0)
+        self.assertIsNone(queue.pop_next_step())
+
+        traj1 = np.arange(3 * 12 * 3, dtype=np.float32).reshape(3, 12, 3)
+        traj2 = (1000.0 + np.arange(3 * 12 * 3, dtype=np.float32)).reshape(3, 12, 3)
+        queue.update_trajectory(traj1)
+
+        step0 = queue.pop_next_step()
+        self.assertIsNotNone(step0)
+        assert step0 is not None
+        np.testing.assert_allclose(step0, traj1[0])
+
+        # Updating while active should not interrupt current chunk until finished
+        queue.update_trajectory(traj2)
+        step1 = queue.pop_next_step()
+        step2 = queue.pop_next_step()
+        assert step1 is not None and step2 is not None
+        np.testing.assert_allclose(step1, traj1[1])
+        np.testing.assert_allclose(step2, traj1[2])
+
+        # Next pop switches cleanly to the newest trajectory (traj2)
+        step3 = queue.pop_next_step()
+        assert step3 is not None
+        np.testing.assert_allclose(step3, traj2[0])
+        _ = queue.pop_next_step()
+        _ = queue.pop_next_step()
+
+        # Once exhausted with no new trajectory, returns None instead of replaying stale data
+        self.assertIsNone(queue.pop_next_step())
+
+        # Receding horizon (action_horizon=2) switches after 2 steps
+        rh_queue = TrajectoryStepQueue(action_horizon=2)
+        rh_queue.update_trajectory(traj1)
+        np.testing.assert_allclose(rh_queue.pop_next_step(), traj1[0])
+        rh_queue.update_trajectory(traj2)
+        np.testing.assert_allclose(rh_queue.pop_next_step(), traj1[1])
+        np.testing.assert_allclose(rh_queue.pop_next_step(), traj2[0])
+
+        # Message structure matches phantom_ops_retarget_node (Float64MultiArray, default layout, flat xyz)
+        msg_full = _build_arm_tether_points_msg(step0, eef_only_mode=False)
+        self.assertIsInstance(msg_full, Float64MultiArray)
+        self.assertEqual(len(msg_full.layout.dim), 0)
+        self.assertEqual(len(msg_full.data), 36)
+        np.testing.assert_allclose(np.asarray(msg_full.data), traj1[0].reshape(-1))
+
+        msg_eef = _build_arm_tether_points_msg(step0, eef_only_mode=True)
+        self.assertEqual(len(msg_eef.data), 9)
+        np.testing.assert_allclose(np.asarray(msg_eef.data), traj1[0, -3:].reshape(-1))
+
+        # Visualization MarkerArray matches phantom_ops_retarget_node (SPHERE markers)
+        vis_full = _build_arm_tether_vis_marker_array(
+            Time(sec=2, nanosec=500),
+            step0,
+            frame_id="robot2/world",
+            side="right",
+            eef_only_mode=False,
+        )
+        self.assertEqual(len(vis_full.markers), 12)
+        vm0 = vis_full.markers[0]
+        self.assertEqual(vm0.id, 0)
+        self.assertEqual(vm0.ns, "right_arm_tether_points")
+        self.assertEqual(vm0.header.frame_id, "robot2/world")
+        self.assertEqual(vm0.type, Marker.SPHERE)
+        self.assertEqual(vm0.action, Marker.ADD)
+        self.assertAlmostEqual(vm0.scale.x, 0.04)
+        self.assertAlmostEqual(vm0.color.r, 0.0)
+        self.assertAlmostEqual(vm0.color.g, 0.5)
+        self.assertAlmostEqual(vm0.color.b, 1.0)
+        self.assertAlmostEqual(vm0.color.a, 1.0)
+        np.testing.assert_allclose(
+            [vm0.pose.position.x, vm0.pose.position.y, vm0.pose.position.z],
+            traj1[0, 0],
+        )
+
+        vis_left_eef = _build_arm_tether_vis_marker_array(
+            Time(sec=2, nanosec=500),
+            step0,
+            frame_id="robot1/world",
+            side="left",
+            eef_only_mode=True,
+        )
+        self.assertEqual(len(vis_left_eef.markers), 3)
+        self.assertEqual(vis_left_eef.markers[0].ns, "left_arm_tether_points")
+        self.assertAlmostEqual(vis_left_eef.markers[0].color.r, 1.0)
+        self.assertAlmostEqual(vis_left_eef.markers[0].color.g, 0.5)
+        self.assertAlmostEqual(vis_left_eef.markers[0].color.b, 0.0)
+        np.testing.assert_allclose(
+            [
+                vis_left_eef.markers[0].pose.position.x,
+                vis_left_eef.markers[0].pose.position.y,
+                vis_left_eef.markers[0].pose.position.z,
+            ],
+            traj1[0, -3],
+        )
+
+    def test_teleop_toggle_gates_arm_tether_points_only(self) -> None:
+        node = object.__new__(HumanPosePolicyNode)
+        node._teleop_gate_lock = threading.Lock()
+        node.teleop_gate = False
+        node.publish_arm_tether_points = True
+        node.publish_arm_tether_vis = True
+        node.eef_only_mode = False
+        node.arm_tether_vis_frame = "robot2/world"
+        node.robot_side = "right"
+        node._arm_tether_queue = TrajectoryStepQueue(action_horizon=0)
+        node._arm_tether_pub = MagicMock()
+        node._arm_tether_vis_pub = MagicMock()
+        node.get_logger = MagicMock()
+        clock_mock = MagicMock()
+        clock_mock.now.return_value.to_msg.return_value = Time(sec=1, nanosec=0)
+        node.get_clock = MagicMock(return_value=clock_mock)
+
+        traj = np.arange(3 * 12 * 3, dtype=np.float64).reshape(3, 12, 3)
+        node._arm_tether_queue.update_trajectory(traj)
+
+        # Gate starts closed: tether points not published, visualization still publishes
+        node._publish_next_arm_tether_step()
+        node._arm_tether_pub.publish.assert_not_called()
+        self.assertEqual(node._arm_tether_vis_pub.publish.call_count, 1)
+
+        # Toggle ON -> opened
+        resp_open = node.teleop_gate_callback(Trigger.Request(), Trigger.Response())
+        self.assertTrue(resp_open.success)
+        self.assertEqual(resp_open.message, "Teleop gate opened")
+        self.assertTrue(node.teleop_gate)
+
+        node._publish_next_arm_tether_step()
+        self.assertEqual(node._arm_tether_pub.publish.call_count, 1)
+        self.assertEqual(node._arm_tether_vis_pub.publish.call_count, 2)
+
+        # Toggle OFF -> closed
+        resp_close = node.teleop_gate_callback(Trigger.Request(), Trigger.Response())
+        self.assertTrue(resp_close.success)
+        self.assertEqual(resp_close.message, "Teleop gate closed")
+        self.assertFalse(node.teleop_gate)
+
+        node._publish_next_arm_tether_step()
+        self.assertEqual(node._arm_tether_pub.publish.call_count, 1)
+        self.assertEqual(node._arm_tether_vis_pub.publish.call_count, 3)
 
 
 if __name__ == "__main__":
