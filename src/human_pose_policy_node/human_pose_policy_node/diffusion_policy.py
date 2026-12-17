@@ -27,9 +27,17 @@ class DiffusionPolicyConfig:
     pred_horizon: int = 40
     num_cameras: int = 2
     img_size: int = 224
-    proprio_dim: int = 14  # e.g., 7 joint positions + 7 joint velocities
-    action_dim: int = 8  # VAE latent_dim (8) or flattened Cartesian tether points (36)
+    proprio_dim: int = (
+        14  # e.g., 7 joint positions + 7 joint velocities (+ optional gripper)
+    )
+    action_dim: int = (
+        8  # VAE latent_dim (8) or flattened Cartesian tether points (36), +1 if predict_gripper
+    )
     target_space: Literal["latent", "cartesian"] = "latent"
+    predict_gripper: bool = False
+    include_gripper_proprio: bool = False
+    gripper_clip_min: float = 0.0
+    gripper_clip_max: float = 0.2
 
     # Vision encoder (DINOv3)
     vision_backbone: str = "vit_small_patch16_dinov3.lvd1689m"
@@ -617,9 +625,7 @@ class HumanPoseDiffusionPolicy(nn.Module):
         )
         return self.unnormalize_action(norm_pred)
 
-    def checkpoint_payload(
-        self, extra: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    def checkpoint_payload(self, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "config": asdict(self.config),
             "state_dict": self.state_dict(),

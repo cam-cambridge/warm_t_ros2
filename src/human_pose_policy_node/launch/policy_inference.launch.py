@@ -54,10 +54,18 @@ def _launch_setup(context, *args, **kwargs):
                     "cam0_type": cfg("cam0_type"),
                     "cam1_type": cfg("cam1_type"),
                     "joint_state_topic": cfg("joint_state_topic"),
+                    "gripper_state_topic": cfg("gripper_state_topic"),
                     "output_topic": cfg("output_topic"),
+                    "gripper_trajectory_topic": cfg("gripper_trajectory_topic"),
+                    "publish_gripper_command": _parse_bool(
+                        cfg("publish_gripper_command")
+                    ),
+                    "gripper_command_topic": cfg("gripper_command_topic"),
                     "output_msg_type": cfg("output_msg_type"),
                     "proprio_mode": cfg("proprio_mode"),
                     "joint_fifo_size": int(cfg("joint_fifo_size")),
+                    "gripper_fifo_size": int(cfg("gripper_fifo_size")),
+                    "default_gripper_distance": float(cfg("default_gripper_distance")),
                     "inference_hz": float(cfg("inference_hz")),
                     "num_inference_steps": int(cfg("num_inference_steps")),
                     "ddim_eta": float(cfg("ddim_eta")),
@@ -119,6 +127,7 @@ def _launch_setup(context, *args, **kwargs):
                 cfg("cam0_topic").strip(),
                 cfg("cam1_topic").strip(),
                 cfg("joint_state_topic").strip(),
+                cfg("gripper_state_topic").strip(),
             ]
             if robot_ns:
                 candidate_topics.append(f"/{robot_ns}/joint_states")
@@ -206,9 +215,29 @@ def generate_launch_description():
                 description="Robot JointState topic.",
             ),
             DeclareLaunchArgument(
+                "gripper_state_topic",
+                default_value="/gripper/current_distance",
+                description="Robot gripper distance Float64 topic (used when include_gripper_proprio is True).",
+            ),
+            DeclareLaunchArgument(
                 "output_topic",
                 default_value="/human_pose_trajectory",
                 description="Published 3D human pose trajectory topic.",
+            ),
+            DeclareLaunchArgument(
+                "gripper_trajectory_topic",
+                default_value="/human_gripper_trajectory",
+                description="Published predicted gripper distance trajectory topic (when predict_gripper is True).",
+            ),
+            DeclareLaunchArgument(
+                "publish_gripper_command",
+                default_value="true",
+                description="Publish step-by-step Float64 gripper distance commands (gated by teleop_toggle).",
+            ),
+            DeclareLaunchArgument(
+                "gripper_command_topic",
+                default_value="/hand/finger_distance",
+                description="Step-by-step Float64 gripper distance command topic (m).",
             ),
             DeclareLaunchArgument(
                 "output_msg_type",
@@ -224,6 +253,16 @@ def generate_launch_description():
                 "joint_fifo_size",
                 default_value="500",
                 description="Bounded FIFO size for timestamp-matching joint states.",
+            ),
+            DeclareLaunchArgument(
+                "gripper_fifo_size",
+                default_value="500",
+                description="Bounded FIFO size for timestamp-matching gripper distance.",
+            ),
+            DeclareLaunchArgument(
+                "default_gripper_distance",
+                default_value="-1.0",
+                description="Fallback gripper distance in meters if gripper_state_topic has no messages yet (<0 waits for topic).",
             ),
             DeclareLaunchArgument(
                 "inference_hz",
@@ -420,7 +459,7 @@ def generate_launch_description():
                 default_value="",
                 description=(
                     "Optional whitespace-separated topic list override; when empty, replays only "
-                    "cam0_topic, cam1_topic, joint_state_topic, and /<robot_namespace>/joint_states."
+                    "cam0_topic, cam1_topic, joint_state_topic, gripper_state_topic, and /<robot_namespace>/joint_states."
                 ),
             ),
             DeclareLaunchArgument(

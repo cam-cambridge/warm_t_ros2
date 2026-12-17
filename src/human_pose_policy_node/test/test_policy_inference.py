@@ -10,19 +10,23 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
+import torch
 from builtin_interfaces.msg import Time
 from PIL import Image as PILImage
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Float64, Float64MultiArray
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker
 
+from human_pose_policy_node.diffusion_policy import DiffusionPolicyConfig
 from human_pose_policy_node.policy_inference_node import (
     CameraFrame,
+    GripperStateFIFO,
     HumanPosePolicyNode,
     JointStateFIFO,
     TrajectoryStepQueue,
     _build_arm_tether_points_msg,
     _build_arm_tether_vis_marker_array,
+    _build_gripper_command_msg,
     _build_robot_tether_marker_array,
     _compute_eef_tether_points,
     _decode_and_resize_frame,
@@ -100,18 +104,30 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
         self.assertEqual(_select_proprio_mode(7, "auto"), "pos")
         self.assertEqual(_select_proprio_mode(14, "auto"), "pos_vel")
         self.assertEqual(_select_proprio_mode(21, "auto"), "pos_vel_eff")
+        self.assertEqual(
+            _select_proprio_mode(8, "auto", include_gripper_proprio=True), "pos"
+        )
+        self.assertEqual(
+            _select_proprio_mode(15, "auto", include_gripper_proprio=True), "pos_vel"
+        )
+        self.assertEqual(
+            _select_proprio_mode(22, "auto", include_gripper_proprio=True),
+            "pos_vel_eff",
+        )
+        self.assertEqual(
+            _select_proprio_mode(22, "pos_vel_eff", include_gripper_proprio=True),
+            "pos_vel_eff",
+        )
         with self.assertRaises(ValueError):
             _select_proprio_mode(14, "pos")
+        with self.assertRaises(ValueError):
+            _select_proprio_mode(22, "pos_vel", include_gripper_proprio=True)
 
     def test_resolve_vae_decoder_path_from_checkpoint_tree(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)
             policy_ckpt = (
-                tmp_path
-                / "checkpoints"
-                / "diffusion_policy"
-                / "run_a"
-                / "best_ema.pt"
+                tmp_path / "checkpoints" / "diffusion_policy" / "run_a" / "best_ema.pt"
             )
             policy_ckpt.parent.mkdir(parents=True)
             policy_ckpt.write_bytes(b"")
@@ -187,12 +203,16 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
         self.assertAlmostEqual(m0.color.a, 1.0)
 
         m10 = ma.markers[10]
-        self.assertEqual(m10.header.frame_id, "robot2/robotiq_140_robotiq_arg2f_base_link")
+        self.assertEqual(
+            m10.header.frame_id, "robot2/robotiq_140_robotiq_arg2f_base_link"
+        )
         self.assertAlmostEqual(m10.pose.position.x, -0.3)
         self.assertAlmostEqual(m10.pose.position.z, 0.1)
 
         m11 = ma.markers[11]
-        self.assertEqual(m11.header.frame_id, "robot2/robotiq_140_robotiq_arg2f_base_link")
+        self.assertEqual(
+            m11.header.frame_id, "robot2/robotiq_140_robotiq_arg2f_base_link"
+        )
         self.assertAlmostEqual(m11.pose.position.x, 0.3)
         self.assertAlmostEqual(m11.pose.position.z, 0.1)
 
@@ -201,7 +221,9 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
         self.assertEqual(_qualify_frame("", "body_link"), "body_link")
         self.assertEqual(_parse_float_vec3("0.0, 0.0, 0.1"), [0.0, 0.0, 0.1])
         self.assertEqual(_parse_float_vec3("-1.0 0.0 0.0"), [-1.0, 0.0, 0.0])
-        self.assertEqual(_parse_string_list("fr3_link0 fr3_link1"), ["fr3_link0", "fr3_link1"])
+        self.assertEqual(
+            _parse_string_list("fr3_link0 fr3_link1"), ["fr3_link0", "fr3_link1"]
+        )
 
     def test_trajectory_step_queue_and_arm_tether_msg(self) -> None:
         # Full-trajectory playback (action_horizon=0) steps one element at a time
@@ -344,6 +366,127 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
         node._publish_next_arm_tether_step()
         self.assertEqual(node._arm_tether_pub.publish.call_count, 1)
         self.assertEqual(node._arm_tether_vis_pub.publish.call_count, 3)
+
+    def test_gripper_fifo_queue_decoding_and_teleop_gate(self) -> None:
+        # 1. GripperStateFIFO bounded eviction + closest-timestamp lookup
+        gfifo = GripperStateFIFO(maxlen=4)
+        self.assertIsNone(gfifo.find_closest(10_000_000))
+        for i in range(6):
+            gfifo.push(timestamp_ns=(i + 1) * 10_000_000, distance=0.02 * i)
+        self.assertEqual(len(gfifo), 4)
+        res = gfifo.find_closest(49_000_000)
+        self.assertIsNotNone(res)
+        assert res is not None
+        g_entry, g_diff_ns, g_len = res
+        self.assertEqual(g_len, 4)
+        self.assertEqual(g_entry.timestamp_ns, 50_000_000)
+        self.assertEqual(g_diff_ns, 1_000_000)
+        self.assertAlmostEqual(g_entry.distance, 0.08, places=6)
+
+        # 2. TrajectoryStepQueue synchronized pose + gripper stepping
+        q = TrajectoryStepQueue(action_horizon=2)
+        traj = np.arange(4 * 12 * 3, dtype=np.float64).reshape(4, 12, 3)
+        grip = np.array([0.01, 0.05, 0.12, 0.18], dtype=np.float64)
+        q.update_trajectory(traj, grip)
+        s0 = q.pop_next_step_with_gripper()
+        s1 = q.pop_next_step_with_gripper()
+        self.assertIsNotNone(s0)
+        self.assertIsNotNone(s1)
+        assert s0 is not None and s1 is not None
+        np.testing.assert_allclose(s0[0], traj[0])
+        self.assertAlmostEqual(s0[1], 0.01)
+        np.testing.assert_allclose(s1[0], traj[1])
+        self.assertAlmostEqual(s1[1], 0.05)
+        self.assertIsNone(q.pop_next_step_with_gripper())
+
+        g_msg = _build_gripper_command_msg(0.123)
+        self.assertIsInstance(g_msg, Float64)
+        self.assertAlmostEqual(g_msg.data, 0.123)
+
+        # 3. _run_model_forward splits pose latents [:8] -> VAE decoder and clamps gripper [8] to [0.0, 0.2]
+        node = object.__new__(HumanPosePolicyNode)
+        node.device = torch.device("cpu")
+        node.amp_dtype = None
+        node.fixed_seed = -1
+        node.num_inference_steps = 4
+        node.ddim_eta = 0.0
+        node.predict_gripper = True
+        node.num_points = 12
+        node.point_dim = 3
+        node.cfg = DiffusionPolicyConfig(
+            obs_horizon=2,
+            pred_horizon=40,
+            proprio_dim=22,
+            action_dim=9,
+            target_space="latent",
+            predict_gripper=True,
+            include_gripper_proprio=True,
+            gripper_clip_min=0.0,
+            gripper_clip_max=0.2,
+        )
+
+        raw_actions = torch.zeros((1, 40, 9), dtype=torch.float32)
+        raw_actions[0, :, :8] = 0.5
+        raw_actions[0, 0, 8] = -0.15  # below 0.0 -> clamped to 0.0
+        raw_actions[0, 1, 8] = 0.085  # inside [0.0, 0.2]
+        raw_actions[0, 2, 8] = 0.42  # above 0.2 -> clamped to 0.2
+
+        policy_mock = MagicMock()
+        policy_mock.predict_action.return_value = raw_actions
+        node.policy = policy_mock
+
+        decoded_pose = torch.ones((40, 12, 3), dtype=torch.float32) * 0.25
+        decoder_mock = MagicMock(return_value=decoded_pose)
+        node.vae_decoder = decoder_mock
+
+        imgs = torch.zeros((1, 2, 2, 3, 224, 224), dtype=torch.float32)
+        prop = torch.zeros((1, 2, 22), dtype=torch.float32)
+        traj_xyz, gripper_cmd = node._run_model_forward(imgs, prop)
+
+        decoder_in = decoder_mock.call_args[0][0]
+        self.assertEqual(tuple(decoder_in.shape), (40, 8))
+        self.assertEqual(traj_xyz.shape, (40, 12, 3))
+        self.assertIsNotNone(gripper_cmd)
+        assert gripper_cmd is not None
+        self.assertEqual(gripper_cmd.shape, (40,))
+        self.assertAlmostEqual(float(gripper_cmd[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(gripper_cmd[1]), 0.085, places=6)
+        self.assertAlmostEqual(float(gripper_cmd[2]), 0.2, places=6)
+
+        # 4. Teleop toggle gates both arm tether points and gripper command
+        node._teleop_gate_lock = threading.Lock()
+        node.teleop_gate = False
+        node.publish_arm_tether_points = True
+        node.publish_arm_tether_vis = True
+        node.publish_gripper_command = True
+        node.eef_only_mode = False
+        node.arm_tether_vis_frame = "robot2/world"
+        node.robot_side = "right"
+        node._arm_tether_queue = TrajectoryStepQueue(action_horizon=0)
+        node._arm_tether_pub = MagicMock()
+        node._arm_tether_vis_pub = MagicMock()
+        node._gripper_cmd_pub = MagicMock()
+        node.get_logger = MagicMock()
+        clock_mock = MagicMock()
+        clock_mock.now.return_value.to_msg.return_value = Time(sec=1, nanosec=0)
+        node.get_clock = MagicMock(return_value=clock_mock)
+
+        node._arm_tether_queue.update_trajectory(traj_xyz[:3], gripper_cmd[:3])
+
+        # Closed gate: no tether points and no gripper command published
+        node._publish_next_arm_tether_step()
+        node._arm_tether_pub.publish.assert_not_called()
+        node._gripper_cmd_pub.publish.assert_not_called()
+        self.assertEqual(node._arm_tether_vis_pub.publish.call_count, 1)
+
+        # Open gate: both tether points and gripper command publish synchronized step 1 (0.085m)
+        node.teleop_gate_callback(Trigger.Request(), Trigger.Response())
+        node._publish_next_arm_tether_step()
+        self.assertEqual(node._arm_tether_pub.publish.call_count, 1)
+        self.assertEqual(node._gripper_cmd_pub.publish.call_count, 1)
+        published_g = node._gripper_cmd_pub.publish.call_args[0][0]
+        self.assertIsInstance(published_g, Float64)
+        self.assertAlmostEqual(published_g.data, 0.085, places=6)
 
 
 if __name__ == "__main__":

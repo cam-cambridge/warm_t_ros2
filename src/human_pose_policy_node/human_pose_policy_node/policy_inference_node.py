@@ -40,6 +40,7 @@ from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import CompressedImage, Image, JointState
 from std_msgs.msg import (
     Float32MultiArray,
+    Float64,
     Float64MultiArray,
     Header,
     MultiArrayDimension,
@@ -60,7 +61,10 @@ _PIL_BICUBIC = getattr(PILImage, "Resampling", PILImage).BICUBIC
 DEFAULT_CAM0_TOPIC = "/in_hand_camera/image_raw/compressed"
 DEFAULT_CAM1_TOPIC = "/third_person_camera/image_raw/compressed"
 DEFAULT_JOINT_STATE_TOPIC = "/robot2/franka/joint_states"
+DEFAULT_GRIPPER_STATE_TOPIC = "/gripper/current_distance"
 DEFAULT_OUTPUT_TOPIC = "/human_pose_trajectory"
+DEFAULT_GRIPPER_TRAJECTORY_TOPIC = "/human_gripper_trajectory"
+DEFAULT_GRIPPER_COMMAND_TOPIC = "/hand/finger_distance"
 DEFAULT_ARM_TETHER_POINTS_TOPIC = "/vmc2/arm/tether_points"
 DEFAULT_ARM_TETHER_VIS_TOPIC = "retarget_marker"
 DEFAULT_ARM_TETHER_PUBLISH_HZ = 20.0
@@ -149,11 +153,57 @@ class JointStateFIFO:
         return best_entry, diff_ns, len(snapshot)
 
 
+@dataclass(frozen=True)
+class GripperStateEntry:
+    timestamp_ns: int
+    distance: float
+
+
+class GripperStateFIFO:
+    """Thread-safe bounded FIFO buffer for timestamped robot gripper distances (m)."""
+
+    def __init__(self, maxlen: int) -> None:
+        if maxlen < 1:
+            raise ValueError(f"gripper_fifo_size must be >= 1, got {maxlen}")
+        self._buf: deque[GripperStateEntry] = deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+
+    @property
+    def maxlen(self) -> int:
+        assert self._buf.maxlen is not None
+        return self._buf.maxlen
+
+    def push(self, timestamp_ns: int, distance: float) -> None:
+        entry = GripperStateEntry(timestamp_ns=timestamp_ns, distance=float(distance))
+        with self._lock:
+            self._buf.append(entry)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._buf)
+
+    def find_closest(
+        self, target_timestamp_ns: int
+    ) -> tuple[GripperStateEntry, int, int] | None:
+        """Find the FIFO entry whose timestamp is closest to target_timestamp_ns."""
+        with self._lock:
+            if not self._buf:
+                return None
+            snapshot = list(self._buf)
+
+        best_entry = min(
+            snapshot, key=lambda e: abs(e.timestamp_ns - target_timestamp_ns)
+        )
+        diff_ns = abs(best_entry.timestamp_ns - target_timestamp_ns)
+        return best_entry, diff_ns, len(snapshot)
+
+
 class TrajectoryStepQueue:
     """Thread-safe queue for publishing a predicted trajectory one step at a time.
 
-    Buffers the most recent predicted trajectory chunk of shape (T, N, 3) and
-    yields one single-step pose (N, 3) per pop. When the active chunk finishes
+    Buffers the most recent predicted trajectory chunk of shape (T, N, 3) (and optional
+    synchronized gripper trajectory of shape (T,)) and yields one single-step pose (N, 3)
+    (and optional gripper distance in meters) per pop. When the active chunk finishes
     (after `action_horizon` steps, or all `T` steps when `action_horizon == 0`),
     it refills from the newest unconsumed trajectory chunk if one is available.
     """
@@ -163,28 +213,36 @@ class TrajectoryStepQueue:
             raise ValueError(f"action_horizon must be >= 0, got {action_horizon}")
         self._action_horizon = int(action_horizon)
         self._lock = threading.Lock()
-        self._active_steps: deque[np.ndarray] = deque()
+        self._active_steps: deque[tuple[np.ndarray, float | None]] = deque()
         self._pending_traj: np.ndarray | None = None
+        self._pending_gripper: np.ndarray | None = None
         self._pending_seq: int = 0
         self._loaded_seq: int = 0
 
-    def update_trajectory(self, traj_xyz: np.ndarray) -> None:
+    def update_trajectory(
+        self, traj_xyz: np.ndarray, gripper_traj: np.ndarray | None = None
+    ) -> None:
         arr = np.asarray(traj_xyz, dtype=np.float64)
         if arr.ndim != 3 or arr.shape[0] < 1 or arr.shape[2] != 3:
             raise ValueError(
                 f"Expected trajectory of shape (T, N, 3) with T >= 1, got {arr.shape}"
             )
+        grip_arr: np.ndarray | None = None
+        if gripper_traj is not None:
+            grip_arr = np.asarray(gripper_traj, dtype=np.float64).reshape(-1)
+            if grip_arr.shape != (arr.shape[0],):
+                raise ValueError(
+                    f"Expected gripper_traj of length {arr.shape[0]}, got {grip_arr.shape}"
+                )
         with self._lock:
             self._pending_traj = arr.copy()
+            self._pending_gripper = grip_arr.copy() if grip_arr is not None else None
             self._pending_seq += 1
 
-    def pop_next_step(self) -> np.ndarray | None:
+    def pop_next_step_with_gripper(self) -> tuple[np.ndarray, float | None] | None:
         with self._lock:
             if not self._active_steps:
-                if (
-                    self._pending_traj is None
-                    or self._pending_seq == self._loaded_seq
-                ):
+                if self._pending_traj is None or self._pending_seq == self._loaded_seq:
                     return None
                 n_steps = (
                     min(self._action_horizon, self._pending_traj.shape[0])
@@ -192,13 +250,29 @@ class TrajectoryStepQueue:
                     else self._pending_traj.shape[0]
                 )
                 for i in range(n_steps):
-                    self._active_steps.append(self._pending_traj[i])
+                    g_val = (
+                        float(self._pending_gripper[i])
+                        if self._pending_gripper is not None
+                        else None
+                    )
+                    self._active_steps.append((self._pending_traj[i], g_val))
                 self._loaded_seq = self._pending_seq
             return self._active_steps.popleft()
+
+    def pop_next_step(self) -> np.ndarray | None:
+        item = self.pop_next_step_with_gripper()
+        return item[0] if item is not None else None
 
     def __len__(self) -> int:
         with self._lock:
             return len(self._active_steps)
+
+
+def _build_gripper_command_msg(gripper_distance_m: float) -> Float64:
+    """Build a Float64 gripper command message (m) for /hand/finger_distance."""
+    msg = Float64()
+    msg.data = float(gripper_distance_m)
+    return msg
 
 
 def _build_arm_tether_points_msg(
@@ -297,9 +371,7 @@ def _decode_and_resize_frame(frame: CameraFrame, img_size: int) -> torch.Tensor:
         if enc in ("rgb8", "8uc3"):
             row_bytes = frame.step if frame.step >= w * 3 else w * 3
             arr = (
-                buf[: h * row_bytes]
-                .reshape(h, row_bytes)[:, : w * 3]
-                .reshape(h, w, 3)
+                buf[: h * row_bytes].reshape(h, row_bytes)[:, : w * 3].reshape(h, w, 3)
             )
         elif enc == "bgr8":
             row_bytes = frame.step if frame.step >= w * 3 else w * 3
@@ -339,7 +411,11 @@ def _decode_and_resize_frame(frame: CameraFrame, img_size: int) -> torch.Tensor:
     rgb_np = np.asarray(pil_img, dtype=np.uint8)  # (H, W, 3)
     # Copy to ensure writable, contiguous tensor for PyTorch
     tensor = (
-        torch.from_numpy(rgb_np.copy()).permute(2, 0, 1).contiguous().float().div_(255.0)
+        torch.from_numpy(rgb_np.copy())
+        .permute(2, 0, 1)
+        .contiguous()
+        .float()
+        .div_(255.0)
     )
     return tensor
 
@@ -406,7 +482,10 @@ def _resolve_vae_decoder_path(
     )
 
 
-def _select_proprio_mode(proprio_dim: int, requested_mode: str) -> str:
+def _select_proprio_mode(
+    proprio_dim: int, requested_mode: str, *, include_gripper_proprio: bool = False
+) -> str:
+    joint_dim = proprio_dim - 1 if include_gripper_proprio else proprio_dim
     mode = requested_mode.strip().lower()
     if mode != "auto":
         expected = {"pos": 7, "pos_vel": 14, "pos_vel_eff": 21}.get(mode)
@@ -414,21 +493,23 @@ def _select_proprio_mode(proprio_dim: int, requested_mode: str) -> str:
             raise ValueError(
                 f"Unsupported proprio_mode {requested_mode!r}; use auto|pos|pos_vel|pos_vel_eff"
             )
-        if expected != proprio_dim:
+        if expected != joint_dim:
             raise ValueError(
-                f"proprio_mode={mode!r} produces {expected} dims, but policy expects proprio_dim={proprio_dim}"
+                f"proprio_mode={mode!r} produces {expected} joint dims"
+                f"{' (+1 gripper)' if include_gripper_proprio else ''}, "
+                f"but policy expects proprio_dim={proprio_dim}"
             )
         return mode
 
-    if proprio_dim == 7:
+    if joint_dim == 7:
         return "pos"
-    if proprio_dim == 14:
+    if joint_dim == 14:
         return "pos_vel"
-    if proprio_dim == 21:
+    if joint_dim == 21:
         return "pos_vel_eff"
     raise ValueError(
         f"Cannot auto-infer JointState proprioception mode for policy proprio_dim={proprio_dim} "
-        "(supported JointState dims: 7=pos, 14=pos_vel, 21=pos_vel_eff)"
+        f"(include_gripper_proprio={include_gripper_proprio}; supported JointState dims: 7=pos, 14=pos_vel, 21=pos_vel_eff)"
     )
 
 
@@ -581,11 +662,29 @@ class HumanPosePolicyNode(Node):
         self.declare_parameter(
             "joint_state_topic", str(cli_defaults["joint_state_topic"])
         )
+        self.declare_parameter(
+            "gripper_state_topic", str(cli_defaults["gripper_state_topic"])
+        )
         self.declare_parameter("output_topic", str(cli_defaults["output_topic"]))
+        self.declare_parameter(
+            "gripper_trajectory_topic", str(cli_defaults["gripper_trajectory_topic"])
+        )
         self.declare_parameter("output_msg_type", str(cli_defaults["output_msg_type"]))
         self.declare_parameter("joint_names", list(cli_defaults["joint_names"]))
         self.declare_parameter("proprio_mode", str(cli_defaults["proprio_mode"]))
         self.declare_parameter("joint_fifo_size", int(cli_defaults["joint_fifo_size"]))
+        self.declare_parameter(
+            "gripper_fifo_size", int(cli_defaults["gripper_fifo_size"])
+        )
+        self.declare_parameter(
+            "default_gripper_distance", float(cli_defaults["default_gripper_distance"])
+        )
+        self.declare_parameter(
+            "publish_gripper_command", bool(cli_defaults["publish_gripper_command"])
+        )
+        self.declare_parameter(
+            "gripper_command_topic", str(cli_defaults["gripper_command_topic"])
+        )
         self.declare_parameter("inference_hz", float(cli_defaults["inference_hz"]))
         self.declare_parameter(
             "num_inference_steps", int(cli_defaults["num_inference_steps"])
@@ -610,9 +709,7 @@ class HumanPosePolicyNode(Node):
             "publish_robot_tether_points",
             bool(cli_defaults["publish_robot_tether_points"]),
         )
-        self.declare_parameter(
-            "robot_namespace", str(cli_defaults["robot_namespace"])
-        )
+        self.declare_parameter("robot_namespace", str(cli_defaults["robot_namespace"]))
         self.declare_parameter("robot_side", str(cli_defaults["robot_side"]))
         self.declare_parameter(
             "robot_tether_points_topic",
@@ -698,7 +795,11 @@ class HumanPosePolicyNode(Node):
         cam0_type = str(self.get_parameter("cam0_type").value)
         cam1_type = str(self.get_parameter("cam1_type").value)
         self.joint_state_topic = str(self.get_parameter("joint_state_topic").value)
+        self.gripper_state_topic = str(self.get_parameter("gripper_state_topic").value)
         self.output_topic = str(self.get_parameter("output_topic").value)
+        self.gripper_trajectory_topic = str(
+            self.get_parameter("gripper_trajectory_topic").value
+        )
         self.output_msg_type = (
             str(self.get_parameter("output_msg_type").value).strip().lower()
         )
@@ -707,6 +808,17 @@ class HumanPosePolicyNode(Node):
         )
         requested_proprio_mode = str(self.get_parameter("proprio_mode").value)
         self.joint_fifo_size = int(self.get_parameter("joint_fifo_size").value)
+        self.gripper_fifo_size = int(self.get_parameter("gripper_fifo_size").value)
+        self.default_gripper_distance = float(
+            self.get_parameter("default_gripper_distance").value
+        )
+        self.publish_gripper_command = bool(
+            self.get_parameter("publish_gripper_command").value
+        )
+        self.gripper_command_topic = (
+            str(self.get_parameter("gripper_command_topic").value).strip()
+            or DEFAULT_GRIPPER_COMMAND_TOPIC
+        )
         self.inference_hz = float(self.get_parameter("inference_hz").value)
         req_infer_steps = int(self.get_parameter("num_inference_steps").value)
         self.ddim_eta = float(self.get_parameter("ddim_eta").value)
@@ -728,9 +840,7 @@ class HumanPosePolicyNode(Node):
             self.get_parameter("publish_robot_tether_points").value
         )
         self.robot_namespace = str(self.get_parameter("robot_namespace").value).strip()
-        self.robot_side = (
-            str(self.get_parameter("robot_side").value).strip().lower()
-        )
+        self.robot_side = str(self.get_parameter("robot_side").value).strip().lower()
         if self.robot_side not in ("left", "right"):
             raise ValueError(
                 f"Unsupported robot_side={self.robot_side!r}; use left|right"
@@ -855,7 +965,11 @@ class HumanPosePolicyNode(Node):
         self.device = torch.device(device_str)
         self.amp_dtype = (
             torch.bfloat16
-            if (use_bf16 and self.device.type == "cuda" and torch.cuda.is_bf16_supported())
+            if (
+                use_bf16
+                and self.device.type == "cuda"
+                and torch.cuda.is_bf16_supported()
+            )
             else None
         )
 
@@ -880,11 +994,18 @@ class HumanPosePolicyNode(Node):
             pretrained_vision=False,
         ).eval()
         self.cfg = self.policy.config
+        self.include_gripper_proprio = bool(self.cfg.include_gripper_proprio)
+        self.predict_gripper = bool(self.cfg.predict_gripper)
+        self.pose_action_dim = (
+            self.cfg.action_dim - 1 if self.predict_gripper else self.cfg.action_dim
+        )
         self.num_inference_steps = (
             req_infer_steps if req_infer_steps > 0 else self.cfg.num_inference_steps
         )
         self.proprio_mode = _select_proprio_mode(
-            self.cfg.proprio_dim, requested_proprio_mode
+            self.cfg.proprio_dim,
+            requested_proprio_mode,
+            include_gripper_proprio=self.include_gripper_proprio,
         )
 
         # Determine whether to use the human pose VAE decoder
@@ -906,21 +1027,24 @@ class HumanPosePolicyNode(Node):
             self.vae_decoder = TetherVAE.load_decoder(
                 decoder_path, map_location=self.device
             ).eval()
-            if self.vae_decoder.config.latent_dim != self.cfg.action_dim:
+            if self.vae_decoder.config.latent_dim != self.pose_action_dim:
                 raise ValueError(
                     f"VAE decoder latent_dim={self.vae_decoder.config.latent_dim} does not match "
-                    f"policy action_dim={self.cfg.action_dim}"
+                    f"policy pose action_dim={self.pose_action_dim} "
+                    f"(total action_dim={self.cfg.action_dim}, predict_gripper={self.predict_gripper})"
                 )
             self.num_points = self.vae_decoder.config.num_points
             self.point_dim = self.vae_decoder.config.point_dim
         else:
             self.point_dim = 3
-            if self.cfg.action_dim != self.num_points * self.point_dim:
-                if self.cfg.action_dim % 3 == 0:
-                    self.num_points = self.cfg.action_dim // 3
+            if self.pose_action_dim != self.num_points * self.point_dim:
+                if self.pose_action_dim % 3 == 0:
+                    self.num_points = self.pose_action_dim // 3
                 else:
                     raise ValueError(
-                        f"Direct Cartesian mode requires action_dim divisible by 3, got {self.cfg.action_dim}"
+                        f"Direct Cartesian mode requires pose action_dim divisible by 3, "
+                        f"got {self.pose_action_dim} (total action_dim={self.cfg.action_dim}, "
+                        f"predict_gripper={self.predict_gripper})"
                     )
             self.get_logger().info(
                 f"Running WITHOUT human pose VAE decoder (direct Cartesian output: "
@@ -937,6 +1061,11 @@ class HumanPosePolicyNode(Node):
         self._cam0_seq = 0
         self._cam1_seq = 0
         self._joint_fifo = JointStateFIFO(maxlen=self.joint_fifo_size)
+        self._gripper_fifo: GripperStateFIFO | None = (
+            GripperStateFIFO(maxlen=self.gripper_fifo_size)
+            if self.include_gripper_proprio
+            else None
+        )
         self._warned_unnamed_joints = False
 
         # Rolling observation history for obs_horizon (e.g., T_o = 2)
@@ -993,6 +1122,11 @@ class HumanPosePolicyNode(Node):
         self._joint_sub = self.create_subscription(
             JointState, self.joint_state_topic, self._on_joint_state, joint_qos
         )
+        self._gripper_sub = None
+        if self.include_gripper_proprio:
+            self._gripper_sub = self.create_subscription(
+                Float64, self.gripper_state_topic, self._on_gripper_state, joint_qos
+            )
 
         # Publisher
         msg_cls = (
@@ -1021,8 +1155,24 @@ class HumanPosePolicyNode(Node):
             ],
             data_offset=0,
         )
+        self._gripper_traj_pub = None
+        self._gripper_output_layout: MultiArrayLayout | None = None
+        if self.predict_gripper:
+            self._gripper_traj_pub = self.create_publisher(
+                msg_cls, self.gripper_trajectory_topic, pub_qos
+            )
+            self._gripper_output_layout = MultiArrayLayout(
+                dim=[
+                    MultiArrayDimension(
+                        label="step",
+                        size=self.cfg.pred_horizon,
+                        stride=self.cfg.pred_horizon,
+                    )
+                ],
+                data_offset=0,
+            )
 
-        # Step-by-step arm tether points publisher & visualization (matching phantom_ops_retarget_node)
+        # Step-by-step arm tether points & gripper command publisher + visualization
         self._teleop_gate_lock = threading.Lock()
         self.teleop_gate = False
         self.teleop_gate_srv = self.create_service(
@@ -1030,6 +1180,7 @@ class HumanPosePolicyNode(Node):
         )
         self._arm_tether_pub = None
         self._arm_tether_vis_pub = None
+        self._gripper_cmd_pub = None
         self._arm_tether_timer = None
         self._arm_tether_queue = TrajectoryStepQueue(
             action_horizon=self.arm_tether_action_horizon
@@ -1042,8 +1193,14 @@ class HumanPosePolicyNode(Node):
             self._arm_tether_vis_pub = self.create_publisher(
                 MarkerArray, self.arm_tether_vis_topic, QoSProfile(depth=10)
             )
+        if self.predict_gripper and self.publish_gripper_command:
+            self._gripper_cmd_pub = self.create_publisher(
+                Float64, self.gripper_command_topic, QoSProfile(depth=10)
+            )
         if (
-            self.publish_arm_tether_points or self.publish_arm_tether_vis
+            self.publish_arm_tether_points
+            or self.publish_arm_tether_vis
+            or (self.predict_gripper and self.publish_gripper_command)
         ) and self.arm_tether_publish_hz > 0.0:
             self._arm_tether_timer = self.create_timer(
                 1.0 / self.arm_tether_publish_hz,
@@ -1076,14 +1233,21 @@ class HumanPosePolicyNode(Node):
                     self._publish_robot_tether_points,
                 )
 
+        gripper_cmd_desc = (
+            self.gripper_command_topic if self.publish_gripper_command else "OFF"
+        )
         self.get_logger().info(
-            f"Node ready | mode={'latent+VAE' if self.vae_decoder is not None else 'cartesian'} | "
+            f"Node ready | mode={'latent+VAE' if self.vae_decoder is not None else 'cartesian'}"
+            f"{'+gripper' if self.predict_gripper else ''} | "
             f"obs_horizon={self.cfg.obs_horizon} pred_horizon={self.cfg.pred_horizon} "
-            f"img_size={self.cfg.img_size} proprio={self.proprio_mode}({self.cfg.proprio_dim}D) | "
+            f"img_size={self.cfg.img_size} proprio={self.proprio_mode}"
+            f"{'+gripper' if self.include_gripper_proprio else ''}({self.cfg.proprio_dim}D) | "
             f"cam0={self.cam0_topic} ({'CompressedImage' if cam0_compressed else 'Image'}) | "
             f"cam1={self.cam1_topic} ({'CompressedImage' if cam1_compressed else 'Image'}) | "
             f"joint={self.joint_state_topic} (fifo={self.joint_fifo_size}) | "
+            f"gripper_in={'OFF' if not self.include_gripper_proprio else f'{self.gripper_state_topic} (fifo={self.gripper_fifo_size}, default={self.default_gripper_distance})'} | "
             f"pub={self.output_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}x{self.num_points}x{self.point_dim}) | "
+            f"gripper_out={'OFF' if not self.predict_gripper else f'traj={self.gripper_trajectory_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}) cmd={gripper_cmd_desc} clip=[{self.cfg.gripper_clip_min:.3f},{self.cfg.gripper_clip_max:.3f}]m'} | "
             f"arm_tether={'OFF' if not self.publish_arm_tether_points else f'{self.arm_tether_points_topic} (Float64MultiArray, hz={self.arm_tether_publish_hz:.1f}, horizon={self.arm_tether_action_horizon or self.cfg.pred_horizon}, teleop_gate=closed)'} | "
             f"arm_tether_vis={'OFF' if not self.publish_arm_tether_vis else f'{self.arm_tether_vis_topic} (MarkerArray, frame={self.arm_tether_vis_frame})'} | "
             f"robot_tether={'OFF' if not self.publish_robot_tether_points else f'{self.robot_tether_points_topic} (ns={self.robot_namespace}, side={self.robot_side})'} | "
@@ -1239,6 +1403,15 @@ class HumanPosePolicyNode(Node):
         ts_ns = _stamp_to_ns(msg.header.stamp, now_ns)
         self._joint_fifo.push(ts_ns, proprio)
 
+    def _on_gripper_state(self, msg: Float64) -> None:
+        if self._gripper_fifo is None:
+            return
+        val = float(msg.data)
+        if not np.isfinite(val):
+            return
+        ts_ns = self.get_clock().now().nanoseconds
+        self._gripper_fifo.push(ts_ns, val)
+
     # ------------------------------------------------------------------
     # Robot Tether Point Sampling & Publishing (matching phantom_ops_retarget_node)
     # ------------------------------------------------------------------
@@ -1258,9 +1431,7 @@ class HumanPosePolicyNode(Node):
                     self._link_names = [f"fr3_link{i}" for i in range(9)]
                 if not self._end_effector_frame:
                     if any("robotiq" in ln for ln in link_names):
-                        self._end_effector_frame = (
-                            "robotiq_140_robotiq_arg2f_base_link"
-                        )
+                        self._end_effector_frame = "robotiq_140_robotiq_arg2f_base_link"
                     else:
                         self._end_effector_frame = "fr3_hand_tcp"
             elif any("l_gripperA" in ln for ln in link_names):
@@ -1422,7 +1593,7 @@ class HumanPosePolicyNode(Node):
     @torch.no_grad()
     def _run_model_forward(
         self, images: torch.Tensor, proprio: torch.Tensor
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, np.ndarray | None]:
         gen = None
         if self.fixed_seed >= 0:
             gen = torch.Generator(device=self.device).manual_seed(self.fixed_seed)
@@ -1441,14 +1612,26 @@ class HumanPosePolicyNode(Node):
             )
 
         pred_f32 = pred_action.float()  # (1, pred_horizon, action_dim)
-        b, t_p, d = pred_f32.shape
+        if self.predict_gripper:
+            pred_pose_f32 = pred_f32[..., :-1]
+            pred_gripper_f32 = pred_f32[..., -1].clamp(
+                self.cfg.gripper_clip_min, self.cfg.gripper_clip_max
+            )
+            gripper_cmd: np.ndarray | None = (
+                pred_gripper_f32[0].detach().cpu().numpy()
+            )  # (pred_horizon,) meters
+        else:
+            pred_pose_f32 = pred_f32
+            gripper_cmd = None
+
+        b, t_p, d = pred_pose_f32.shape
         if self.vae_decoder is not None:
-            cart = self.vae_decoder(pred_f32.reshape(b * t_p, d)).reshape(
+            cart = self.vae_decoder(pred_pose_f32.reshape(b * t_p, d)).reshape(
                 b, t_p, self.num_points, self.point_dim
             )
         else:
-            cart = pred_f32.reshape(b, t_p, self.num_points, self.point_dim)
-        return cart[0].detach().cpu().numpy()  # (pred_horizon, num_points, 3)
+            cart = pred_pose_f32.reshape(b, t_p, self.num_points, self.point_dim)
+        return cart[0].detach().cpu().numpy(), gripper_cmd
 
     def _publish_trajectory(self, traj_xyz: np.ndarray) -> None:
         if self.output_msg_type == "float64":
@@ -1460,6 +1643,19 @@ class HumanPosePolicyNode(Node):
             msg.layout = self._output_layout
             msg.data = traj_xyz.astype(np.float32, copy=False).reshape(-1).tolist()
         self._traj_pub.publish(msg)
+
+    def _publish_gripper_trajectory(self, gripper_traj: np.ndarray) -> None:
+        if self._gripper_traj_pub is None or self._gripper_output_layout is None:
+            return
+        if self.output_msg_type == "float64":
+            msg = Float64MultiArray()
+            msg.layout = self._gripper_output_layout
+            msg.data = gripper_traj.astype(np.float64, copy=False).reshape(-1).tolist()
+        else:
+            msg = Float32MultiArray()
+            msg.layout = self._gripper_output_layout
+            msg.data = gripper_traj.astype(np.float32, copy=False).reshape(-1).tolist()
+        self._gripper_traj_pub.publish(msg)
 
     def teleop_gate_callback(
         self, request: Trigger.Request, response: Trigger.Response
@@ -1474,11 +1670,19 @@ class HumanPosePolicyNode(Node):
         return response
 
     def _publish_next_arm_tether_step(self) -> None:
-        if not (self.publish_arm_tether_points or self.publish_arm_tether_vis):
+        publish_gripper = bool(getattr(self, "predict_gripper", False)) and bool(
+            getattr(self, "publish_gripper_command", False)
+        )
+        if not (
+            self.publish_arm_tether_points
+            or self.publish_arm_tether_vis
+            or publish_gripper
+        ):
             return
-        step_xyz = self._arm_tether_queue.pop_next_step()
-        if step_xyz is None:
+        step = self._arm_tether_queue.pop_next_step_with_gripper()
+        if step is None:
             return
+        step_xyz, step_gripper = step
         with self._teleop_gate_lock:
             teleop_open = self.teleop_gate
         if (
@@ -1490,6 +1694,14 @@ class HumanPosePolicyNode(Node):
                 step_xyz, eef_only_mode=self.eef_only_mode
             )
             self._arm_tether_pub.publish(msg)
+        gripper_cmd_pub = getattr(self, "_gripper_cmd_pub", None)
+        if (
+            teleop_open
+            and publish_gripper
+            and gripper_cmd_pub is not None
+            and step_gripper is not None
+        ):
+            gripper_cmd_pub.publish(_build_gripper_command_msg(step_gripper))
         if self.publish_arm_tether_vis and self._arm_tether_vis_pub is not None:
             vis_msg = _build_arm_tether_vis_marker_array(
                 self.get_clock().now().to_msg(),
@@ -1518,19 +1730,35 @@ class HumanPosePolicyNode(Node):
                 cam0 = self._latest_cam0
                 cam1 = self._latest_cam1
 
-            if cam0 is None or cam1 is None or len(self._joint_fifo) == 0:
+            need_gripper_wait = (
+                self.include_gripper_proprio
+                and self._gripper_fifo is not None
+                and len(self._gripper_fifo) == 0
+                and self.default_gripper_distance < 0.0
+            )
+            if (
+                cam0 is None
+                or cam1 is None
+                or len(self._joint_fifo) == 0
+                or need_gripper_wait
+            ):
                 now = time.perf_counter()
                 if now - last_wait_log >= 2.0:
                     last_wait_log = now
+                    grip_status = (
+                        f", gripper_fifo={len(self._gripper_fifo)}/{self._gripper_fifo.maxlen}"
+                        if self._gripper_fifo is not None
+                        else ""
+                    )
                     self.get_logger().info(
                         f"Waiting for inputs: cam0={'OK' if cam0 else 'waiting'}, "
                         f"cam1={'OK' if cam1 else 'waiting'}, "
-                        f"joint_fifo={len(self._joint_fifo)}/{self._joint_fifo.maxlen}"
+                        f"joint_fifo={len(self._joint_fifo)}/{self._joint_fifo.maxlen}{grip_status}"
                     )
                 self._stop_event.wait(0.02)
                 continue
 
-            # 2. Match best robot joint state by timestamp from bounded FIFO
+            # 2. Match best robot joint state (and optional gripper state) by timestamp from bounded FIFO
             target_ts_ns = self._select_target_timestamp(
                 cam0.timestamp_ns, cam1.timestamp_ns
             )
@@ -1541,6 +1769,24 @@ class HumanPosePolicyNode(Node):
             joint_entry, match_diff_ns, fifo_len = matched
             match_diff_ms = match_diff_ns / 1e6
             cam_skew_ms = abs(cam0.timestamp_ns - cam1.timestamp_ns) / 1e6
+
+            proprio_vec = joint_entry.proprio.copy()
+            if self.include_gripper_proprio:
+                matched_grip = (
+                    self._gripper_fifo.find_closest(target_ts_ns)
+                    if self._gripper_fifo is not None
+                    else None
+                )
+                if matched_grip is not None:
+                    grip_val = matched_grip[0].distance
+                elif self.default_gripper_distance >= 0.0:
+                    grip_val = self.default_gripper_distance
+                else:
+                    self._stop_event.wait(0.01)
+                    continue
+                proprio_vec = np.concatenate(
+                    [proprio_vec, np.array([grip_val], dtype=np.float32)], axis=0
+                )
 
             if (
                 self.max_joint_time_diff_ms > 0
@@ -1559,7 +1805,7 @@ class HumanPosePolicyNode(Node):
                 img0 = _decode_and_resize_frame(cam0, self.cfg.img_size)
                 img1 = _decode_and_resize_frame(cam1, self.cfg.img_size)
                 cam_pair = torch.stack([img0, img1], dim=0)  # (2, 3, H, W)
-                prop_t = torch.from_numpy(joint_entry.proprio.copy())  # (proprio_dim,)
+                prop_t = torch.from_numpy(proprio_vec)  # (proprio_dim,)
 
                 # Maintain rolling obs_horizon window (pad first steps by clamping earliest obs)
                 self._obs_img_hist.append(cam_pair)
@@ -1582,24 +1828,33 @@ class HumanPosePolicyNode(Node):
                     .to(self.device, non_blocking=True)
                 )
 
-                # 4. Run model inference (+ optional VAE decode -> Cartesian trajectory)
+                # 4. Run model inference (+ optional VAE decode -> Cartesian trajectory & gripper)
                 infer_t0 = time.perf_counter()
-                traj_xyz = self._run_model_forward(
+                traj_xyz, gripper_traj = self._run_model_forward(
                     images_in, proprio_in
-                )  # (pred_horizon, 12, 3)
+                )  # (pred_horizon, 12, 3), optional (pred_horizon,)
                 if self.device.type == "cuda":
                     torch.cuda.synchronize(self.device)
                 infer_ms = (time.perf_counter() - infer_t0) * 1000.0
 
-                # 5. Publish Cartesian trajectory as MultiArray and queue for step-by-step arm tether publishing
+                # 5. Publish Cartesian + gripper trajectories and queue for step-by-step publishing
                 if self._stop_event.is_set() or not rclpy.ok():
                     break
                 self._publish_trajectory(traj_xyz)
-                if self.publish_arm_tether_points or self.publish_arm_tether_vis:
-                    self._arm_tether_queue.update_trajectory(traj_xyz)
+                if gripper_traj is not None:
+                    self._publish_gripper_trajectory(gripper_traj)
+                if (
+                    self.publish_arm_tether_points
+                    or self.publish_arm_tether_vis
+                    or (self.predict_gripper and self.publish_gripper_command)
+                ):
+                    self._arm_tether_queue.update_trajectory(traj_xyz, gripper_traj)
                     if self.arm_tether_publish_hz <= 0.0:
                         self._publish_next_arm_tether_step()
-                if self.publish_robot_tether_points and self.robot_tether_publish_hz <= 0.0:
+                if (
+                    self.publish_robot_tether_points
+                    and self.robot_tether_publish_hz <= 0.0
+                ):
                     self._publish_robot_tether_points()
 
                 # Track periodic telemetry
@@ -1683,7 +1938,30 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--joint-state-topic", type=str, default=DEFAULT_JOINT_STATE_TOPIC
     )
+    parser.add_argument(
+        "--gripper-state-topic",
+        type=str,
+        default=DEFAULT_GRIPPER_STATE_TOPIC,
+        help="Robot gripper distance Float64 topic used when include_gripper_proprio is True.",
+    )
     parser.add_argument("--output-topic", type=str, default=DEFAULT_OUTPUT_TOPIC)
+    parser.add_argument(
+        "--gripper-trajectory-topic",
+        type=str,
+        default=DEFAULT_GRIPPER_TRAJECTORY_TOPIC,
+        help="Published predicted gripper trajectory MultiArray topic when predict_gripper is True.",
+    )
+    parser.add_argument(
+        "--disable-gripper-command",
+        action="store_true",
+        help="Disable step-by-step Float64 gripper command publishing to gripper_command_topic.",
+    )
+    parser.add_argument(
+        "--gripper-command-topic",
+        type=str,
+        default=DEFAULT_GRIPPER_COMMAND_TOPIC,
+        help="Topic for step-by-step Float64 gripper distance commands (m), gated by teleop_toggle.",
+    )
     parser.add_argument(
         "--output-msg-type", choices=["float64", "float32"], default="float64"
     )
@@ -1699,6 +1977,13 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
         default="auto",
     )
     parser.add_argument("--joint-fifo-size", type=int, default=500)
+    parser.add_argument("--gripper-fifo-size", type=int, default=500)
+    parser.add_argument(
+        "--default-gripper-distance",
+        type=float,
+        default=-1.0,
+        help="Fallback gripper distance (m) if gripper_state_topic has no messages yet (<0 waits for live topic).",
+    )
     parser.add_argument("--inference-hz", type=float, default=20.0)
     parser.add_argument(
         "--num-inference-steps",
@@ -1867,11 +2152,17 @@ def main(argv: list[str] | None = None) -> None:
         "cam0_type": args.cam0_type,
         "cam1_type": args.cam1_type,
         "joint_state_topic": args.joint_state_topic,
+        "gripper_state_topic": args.gripper_state_topic,
         "output_topic": args.output_topic,
+        "gripper_trajectory_topic": args.gripper_trajectory_topic,
+        "publish_gripper_command": not args.disable_gripper_command,
+        "gripper_command_topic": args.gripper_command_topic,
         "output_msg_type": args.output_msg_type,
         "joint_names": [s.strip() for s in args.joint_names.split(",") if s.strip()],
         "proprio_mode": args.proprio_mode,
         "joint_fifo_size": args.joint_fifo_size,
+        "gripper_fifo_size": args.gripper_fifo_size,
+        "default_gripper_distance": args.default_gripper_distance,
         "inference_hz": args.inference_hz,
         "num_inference_steps": args.num_inference_steps,
         "ddim_eta": args.ddim_eta,
