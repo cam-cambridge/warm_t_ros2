@@ -112,15 +112,17 @@ ENV DEBIAN_FRONTEND=dialog
 # install pip packages
 RUN python3 -m pip install --no-cache-dir --upgrade pip
 
-RUN pip3 install --no-cache-dir --ignore-installed "sympy>=1.13.3"
+RUN pip3 install --no-cache-dir --ignore-installed "sympy==1.13.1"
+
+RUN pip3 install --no-cache-dir --index-url https://download.pytorch.org/whl/cu124 \
+    torch \
+    torchvision
 
 RUN pip3 install --no-cache-dir \
     ipython \
     ipykernel \
     numpy==1.25.0 \
     mani_skill \
-    torch \
-    torchvision \
     "timm>=1.0.20" \
     fastapi \
     uvicorn \
