@@ -43,14 +43,14 @@
         "--volume=${localEnv:HOME}/.zsh_history:/home/ros/.zsh_history:rw",
         // Persist Copilot CLI sessions, config, and credentials across container rebuilds.
         "--volume=${localEnv:HOME}/.copilot:/home/ros/.copilot:rw",
-        // uncomment to use Nvidia GPU with Linux, https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
-        // "--runtime=nvidia"
+        // Use Nvidia GPU with Linux, https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+        "--runtime=nvidia",
+        "--gpus=all",
         // uncomment to use Nvidia GPU with Windows WSL2
         // "--volume=/usr/lib/wsl:/usr/lib/wsl",
         // "--device=/dev/dxg",
         // "--device=/dev/dri/card0",
         // "--device=/dev/dri/renderD128",
-        // "--gpus=all"
         "--cap-add=SYS_NICE",
         "--ulimit",
         "rtprio=99",
@@ -69,7 +69,7 @@
         // "QT_QPA_PLATFORM": "wayland", // uncomment to force Wayland
         // For audio
         "PULSE_SERVER": "${localEnv:PULSE_SERVER}",
-        "LIBGL_ALWAYS_SOFTWARE": "1", // Needed for software rendering of opengl
+        // "LIBGL_ALWAYS_SOFTWARE": "1", // Uncomment for software rendering of opengl without GPU
         "HISTFILE": "/home/ros/.zsh_history"
     },
     "postCreateCommand": "bash -lc 'if ! grep -q \"# devcontainer bash history\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer bash history\" \"export HISTFILE=/home/ros/.bash_history\" \"export HISTSIZE=20000\" \"export HISTFILESIZE=20000\" \"shopt -s histappend\" \"PROMPT_COMMAND=\\\"history -a; history -n\\\"\" >> /home/ros/.bashrc; fi; if ! grep -q \"# devcontainer user env\" /home/ros/.bashrc 2>/dev/null; then printf \"%s\\n\" \"# devcontainer user env\" \"export PATH=\\\"/home/ros/.local/bin:$PATH\\\"\" >> /home/ros/.bashrc; fi; if ! command -v zsh >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y zsh; fi; if ! grep -q \"# devcontainer zsh\" /home/ros/.zshrc 2>/dev/null; then cp .devcontainer/zshrc /home/ros/.zshrc && sudo chown ros:ros /home/ros/.zshrc; fi; if [ ! -f /home/ros/.zsh_history ]; then sudo touch /home/ros/.zsh_history && sudo chown ros:ros /home/ros/.zsh_history; fi; sudo chsh -s $(which zsh) ros || true'; rosdep update && sudo apt-get update && sudo rosdep install --from-paths src --ignore-src -y",
