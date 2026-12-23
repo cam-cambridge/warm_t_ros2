@@ -1,8 +1,9 @@
 """Diffusion Policy predicting 40 future human pose VAE latents from 2 cameras + Franka joint states.
 
 Architecture (Chi et al., RSS 2023):
-- Vision encoder: Pretrained DINOv3 (via timm) with multi-query spatial attention pooling
-  over patch tokens + CLS token, shared across 2 cameras with learned camera embeddings.
+- Vision encoder: Pretrained ViT backbone (DINOv3 / INVAR / EUPE-ViT-S/16 / timm ViT)
+  with multi-query spatial attention pooling over patch + CLS tokens, shared across
+  2 cameras with learned camera embeddings.
 - Proprioception encoder: Normalized Franka joint_states MLP.
 - Policy head: 1D Conditional UNet with FiLM conditioning on [diffusion_timestep, obs_cond].
 - Diffusion schedule: Squared-cosine DDPM training + fast DDIM sampling + EMA weights.
@@ -18,6 +19,25 @@ from typing import Any, Literal
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+INVAR_HF_REPO = "xinyunsunshine/uni-dino-invar-distilled"
+INVAR_HF_FILENAME = "invar_backbone_distilled_step20000.pth"
+EUPE_VITS16_HF_REPO = "facebook/EUPE-ViT-S"
+EUPE_VITS16_HF_FILENAME = "EUPE-ViT-S.pt"
+
+VISION_BACKBONE_ALIASES = {
+    "dinov3": "vit_small_patch16_dinov3.lvd1689m",
+    "dinov3_vits16": "vit_small_patch16_dinov3.lvd1689m",
+    "invar": "invar",
+    "eupe": "eupe_vits16",
+    "eupe_vits16": "eupe_vits16",
+    "eupe-vit-s/16": "eupe_vits16",
+    "eupe-vit-s16": "eupe_vits16",
+}
+
+
+def resolve_vision_backbone_name(name: str) -> str:
+    return VISION_BACKBONE_ALIASES.get(name.strip().lower(), name.strip())
 
 
 @dataclass
@@ -247,7 +267,8 @@ class ConditionalUnet1D(nn.Module):
 
 
 class DINOv3VisionEncoder(nn.Module):
-    """DINOv3 ViT backbone with multi-query spatial attention pooling over patch tokens."""
+    """Multi-backbone ViT vision encoder (DINOv3 / INVAR / EUPE-ViT-S/16 / any timm ViT)
+    with multi-query spatial attention pooling over patch tokens + CLS token."""
 
     def __init__(
         self,
@@ -261,28 +282,89 @@ class DINOv3VisionEncoder(nn.Module):
         num_spatial_queries: int = 4,
     ) -> None:
         super().__init__()
-        try:
-            import timm
-        except ImportError as exc:
-            raise ImportError(
-                "timm>=1.0.20 is required for DINOv3VisionEncoder. "
-                "Install it with: pip3 install 'timm>=1.0.20'"
-            ) from exc
-
-        self.backbone = timm.create_model(
-            model_name,
-            pretrained=pretrained,
-            num_classes=0,
-            dynamic_img_size=True,
-        )
-        self.embed_dim: int = self.backbone.num_features
-        self.num_prefix_tokens: int = getattr(self.backbone, "num_prefix_tokens", 1)
+        resolved = resolve_vision_backbone_name(model_name)
+        self.model_name = resolved
         self.freeze = freeze
         self.unfreeze_last_blocks = unfreeze_last_blocks
+        self._is_eupe = resolved == "eupe_vits16"
 
-        data_cfg = timm.data.resolve_model_data_config(self.backbone)
-        mean = torch.tensor(data_cfg["mean"], dtype=torch.float32).view(1, 3, 1, 1)
-        std = torch.tensor(data_cfg["std"], dtype=torch.float32).view(1, 3, 1, 1)
+        if resolved == "eupe_vits16":
+            if pretrained:
+                try:
+                    from huggingface_hub import hf_hub_download
+                except ImportError as exc:
+                    raise ImportError(
+                        "huggingface_hub is required to download pretrained "
+                        "EUPE-ViT-S/16 weights."
+                    ) from exc
+                weights_path = hf_hub_download(
+                    EUPE_VITS16_HF_REPO, EUPE_VITS16_HF_FILENAME
+                )
+                self.backbone = torch.hub.load(
+                    "facebookresearch/eupe",
+                    "eupe_vits16",
+                    weights=weights_path,
+                    trust_repo=True,
+                )
+            else:
+                self.backbone = torch.hub.load(
+                    "facebookresearch/eupe",
+                    "eupe_vits16",
+                    pretrained=False,
+                    trust_repo=True,
+                )
+            self.embed_dim: int = int(self.backbone.embed_dim)
+            self.num_prefix_tokens: int = 1 + int(
+                getattr(self.backbone, "n_storage_tokens", 4)
+            )
+            img_mean = (0.485, 0.456, 0.406)
+            img_std = (0.229, 0.224, 0.225)
+        else:
+            try:
+                import timm
+            except ImportError as exc:
+                raise ImportError(
+                    "timm>=1.0.20 is required for DINOv3VisionEncoder. "
+                    "Install it with: pip3 install 'timm>=1.0.20'"
+                ) from exc
+
+            if resolved == "invar":
+                self.backbone = timm.create_model(
+                    "vit_small_plus_patch16_dinov3",
+                    pretrained=False,
+                    num_classes=0,
+                    dynamic_img_size=True,
+                )
+                if pretrained:
+                    try:
+                        from huggingface_hub import hf_hub_download
+                    except ImportError as exc:
+                        raise ImportError(
+                            "huggingface_hub is required to download pretrained "
+                            "INVAR weights."
+                        ) from exc
+                    ckpt_path = hf_hub_download(INVAR_HF_REPO, INVAR_HF_FILENAME)
+                    sd = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+                    self.backbone.load_state_dict(sd["backbone"])
+                self.embed_dim = self.backbone.num_features
+                self.num_prefix_tokens = getattr(self.backbone, "num_prefix_tokens", 5)
+                img_mean = (0.485, 0.456, 0.406)
+                img_std = (0.229, 0.224, 0.225)
+            else:
+                self.backbone = timm.create_model(
+                    resolved,
+                    pretrained=pretrained,
+                    num_classes=0,
+                    dynamic_img_size=True,
+                )
+                self.embed_dim = self.backbone.num_features
+                self.num_prefix_tokens = getattr(self.backbone, "num_prefix_tokens", 1)
+                data_cfg = timm.data.resolve_model_data_config(self.backbone)
+                img_mean = data_cfg["mean"]
+                img_std = data_cfg["std"]
+
+        mean = torch.tensor(img_mean, dtype=torch.float32).view(1, 3, 1, 1)
+        std = torch.tensor(img_std, dtype=torch.float32).view(1, 3, 1, 1)
         self.register_buffer("img_mean", mean)
         self.register_buffer("img_std", std)
 
@@ -324,6 +406,17 @@ class DINOv3VisionEncoder(nn.Module):
             self.backbone.eval()
         return self
 
+    def _extract_cls_and_patches(
+        self, flat: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if self._is_eupe:
+            feats = self.backbone.forward_features(flat)
+            cls_tok = feats["x_norm_clstoken"].unsqueeze(1)  # (N, 1, D)
+            patch_toks = feats["x_norm_patchtokens"]  # (N, P, D)
+            return cls_tok, patch_toks
+        tokens = self.backbone.forward_features(flat)
+        return tokens[:, 0:1, :], tokens[:, self.num_prefix_tokens :, :]
+
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         """Encode (B, T_o, num_cameras, 3, H, W) images in [0, 1] -> (B, T_o, num_cameras * proj_dim)."""
         b, t_o, n_cam, c, h, w = images.shape
@@ -332,12 +425,10 @@ class DINOv3VisionEncoder(nn.Module):
 
         if self.freeze and self.unfreeze_last_blocks == 0:
             with torch.no_grad():
-                tokens = self.backbone.forward_features(flat)
+                cls_tok, patch_toks = self._extract_cls_and_patches(flat)
         else:
-            tokens = self.backbone.forward_features(flat)
+            cls_tok, patch_toks = self._extract_cls_and_patches(flat)
 
-        cls_tok = tokens[:, 0:1, :]  # (N, 1, D)
-        patch_toks = tokens[:, self.num_prefix_tokens :, :]  # (N, P, D)
         queries = self.spatial_queries.expand(flat.shape[0], -1, -1)
         pooled, _ = self.pool_attn(queries, patch_toks, patch_toks, need_weights=False)
         pooled = self.pool_norm(pooled + queries)
