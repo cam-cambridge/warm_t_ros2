@@ -700,6 +700,9 @@ class HumanPosePolicyNode(Node):
         self.declare_parameter("qos_reliability", str(cli_defaults["qos_reliability"]))
         self.declare_parameter("device", str(cli_defaults["device"]))
         self.declare_parameter("use_bf16", bool(cli_defaults["use_bf16"]))
+        self.declare_parameter(
+            "compile_model", bool(cli_defaults.get("compile_model", True))
+        )
         self.declare_parameter("num_points", int(cli_defaults["num_points"]))
         self.declare_parameter(
             "log_interval_sec", float(cli_defaults["log_interval_sec"])
@@ -832,6 +835,7 @@ class HumanPosePolicyNode(Node):
         qos_rel = str(self.get_parameter("qos_reliability").value).strip().lower()
         device_str = str(self.get_parameter("device").value).strip()
         use_bf16 = bool(self.get_parameter("use_bf16").value)
+        self.compile_model = bool(self.get_parameter("compile_model").value)
         self.num_points = int(self.get_parameter("num_points").value)
         self.log_interval_sec = float(self.get_parameter("log_interval_sec").value)
 
@@ -993,6 +997,29 @@ class HumanPosePolicyNode(Node):
             map_location=self.device,
             pretrained_vision=False,
         ).eval()
+        self._compiled_active = False
+        if self.compile_model:
+            if self.device.type == "cuda" and hasattr(torch, "compile"):
+                try:
+                    torch.set_float32_matmul_precision("high")
+                    self.policy.unet = torch.compile(
+                        self.policy.unet, mode="reduce-overhead"
+                    )
+                    self.policy.vision_encoder = torch.compile(
+                        self.policy.vision_encoder, mode="default"
+                    )
+                    self._compiled_active = True
+                    self.get_logger().info(
+                        "Enabled torch.compile (unet=reduce-overhead, vision_encoder=default)"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.get_logger().warning(
+                        f"torch.compile failed ({exc!r}); continuing in eager mode."
+                    )
+            else:
+                self.get_logger().info(
+                    f"compile_model=True ignored on device={self.device.type} (CUDA required)."
+                )
         self.cfg = self.policy.config
         self.include_gripper_proprio = bool(self.cfg.include_gripper_proprio)
         self.predict_gripper = bool(self.cfg.predict_gripper)
@@ -1252,7 +1279,8 @@ class HumanPosePolicyNode(Node):
             f"arm_tether_vis={'OFF' if not self.publish_arm_tether_vis else f'{self.arm_tether_vis_topic} (MarkerArray, frame={self.arm_tether_vis_frame})'} | "
             f"robot_tether={'OFF' if not self.publish_robot_tether_points else f'{self.robot_tether_points_topic} (ns={self.robot_namespace}, side={self.robot_side})'} | "
             f"loop={self.inference_hz:.1f}Hz ddim_steps={self.num_inference_steps} "
-            f"amp={'bf16' if self.amp_dtype is not None else 'fp32'}"
+            f"amp={'bf16' if self.amp_dtype is not None else 'fp32'} "
+            f"compile={'on' if self._compiled_active else 'off'}"
         )
 
         # Start self-contained inference loop thread
@@ -1283,12 +1311,16 @@ class HumanPosePolicyNode(Node):
             device=self.device,
             dtype=torch.float32,
         )
+        warmup_iters = 2 if getattr(self, "_compiled_active", False) else 1
         with torch.no_grad():
-            _ = self._run_model_forward(dummy_imgs, dummy_prop)
+            for _ in range(warmup_iters):
+                _ = self._run_model_forward(dummy_imgs, dummy_prop)
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         dt_ms = (time.perf_counter() - t0) * 1000.0
-        self.get_logger().info(f"Model warmup completed in {dt_ms:.1f} ms")
+        self.get_logger().info(
+            f"Model warmup ({warmup_iters} iters) completed in {dt_ms:.1f} ms"
+        )
 
     # ------------------------------------------------------------------
     # ROS 2 Subscription Callbacks (lightweight; decode runs in loop)
@@ -2009,6 +2041,11 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--no-bf16", action="store_true")
+    parser.add_argument(
+        "--no-compile-model",
+        action="store_true",
+        help="Disable torch.compile JIT optimization on CUDA (enabled by default).",
+    )
     parser.add_argument("--num-points", type=int, default=12)
     parser.add_argument("--log-interval-sec", type=float, default=5.0)
     # Robot tether point publishing options (matching phantom_ops_retarget_node)
@@ -2172,6 +2209,7 @@ def main(argv: list[str] | None = None) -> None:
         "qos_reliability": args.qos_reliability,
         "device": args.device,
         "use_bf16": not args.no_bf16,
+        "compile_model": not args.no_compile_model,
         "num_points": args.num_points,
         "log_interval_sec": args.log_interval_sec,
         "publish_robot_tether_points": not args.disable_robot_tether_points,

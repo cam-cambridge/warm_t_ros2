@@ -706,8 +706,19 @@ class HumanPoseDiffusionPolicy(nn.Module):
         b = images.shape[0]
         global_cond = self.encode_obs(images, proprio)
         steps = num_inference_steps or self.config.num_inference_steps
+        mark_cg = (
+            images.is_cuda
+            and hasattr(torch, "compiler")
+            and hasattr(torch.compiler, "cudagraph_mark_step_begin")
+        )
+
+        def _unet_step(x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+            if mark_cg:
+                torch.compiler.cudagraph_mark_step_begin()
+            return self.unet(x, t, global_cond)
+
         norm_pred = self.scheduler.ddim_sample(
-            lambda x, t: self.unet(x, t, global_cond),
+            _unet_step,
             shape=(b, self.config.pred_horizon, self.config.action_dim),
             device=images.device,
             num_inference_steps=steps,

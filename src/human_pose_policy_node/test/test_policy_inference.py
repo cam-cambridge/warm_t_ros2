@@ -37,6 +37,7 @@ from human_pose_policy_node.policy_inference_node import (
     _resolve_vae_decoder_path,
     _sample_tether_points_along_chain,
     _select_proprio_mode,
+    parse_cli_args,
 )
 
 
@@ -487,6 +488,13 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
         published_g = node._gripper_cmd_pub.publish.call_args[0][0]
         self.assertIsInstance(published_g, Float64)
         self.assertAlmostEqual(published_g.data, 0.085, places=6)
+
+    def test_compile_model_cli_flag_defaults_true(self) -> None:
+        args_default = parse_cli_args([])
+        self.assertFalse(args_default.no_compile_model)
+
+        args_disabled = parse_cli_args(["--no-compile-model"])
+        self.assertTrue(args_disabled.no_compile_model)
 
 
 if __name__ == "__main__":

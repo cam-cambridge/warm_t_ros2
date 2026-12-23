@@ -75,6 +75,7 @@ def _launch_setup(context, *args, **kwargs):
                     "qos_reliability": cfg("qos_reliability"),
                     "device": cfg("device"),
                     "use_bf16": _parse_bool(cfg("use_bf16")),
+                    "compile_model": _parse_bool(cfg("compile_model")),
                     "num_points": int(cfg("num_points")),
                     "log_interval_sec": float(cfg("log_interval_sec")),
                     "publish_robot_tether_points": _parse_bool(
@@ -308,6 +309,11 @@ def generate_launch_description():
                 "use_bf16",
                 default_value="true",
                 description="Enable bfloat16 autocast on supported CUDA devices.",
+            ),
+            DeclareLaunchArgument(
+                "compile_model",
+                default_value="true",
+                description="Enable torch.compile JIT optimization on CUDA (reduce-overhead UNet + default vision encoder).",
             ),
             DeclareLaunchArgument(
                 "num_points",
