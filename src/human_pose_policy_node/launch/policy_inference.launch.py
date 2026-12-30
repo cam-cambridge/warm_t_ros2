@@ -102,6 +102,14 @@ def _launch_setup(context, *args, **kwargs):
                     "arm_tether_points_topic": cfg("arm_tether_points_topic"),
                     "arm_tether_publish_hz": float(cfg("arm_tether_publish_hz")),
                     "arm_tether_action_horizon": int(cfg("arm_tether_action_horizon")),
+                    "arm_tether_tracking_mode": cfg("arm_tether_tracking_mode"),
+                    "arm_tether_lookahead_steps": int(
+                        cfg("arm_tether_lookahead_steps")
+                    ),
+                    "arm_tether_ema_alpha": float(cfg("arm_tether_ema_alpha")),
+                    "arm_tether_pursuit_window": int(cfg("arm_tether_pursuit_window")),
+                    "arm_tether_max_speed_mps": float(cfg("arm_tether_max_speed_mps")),
+                    "arm_tether_chunk_hz": float(cfg("arm_tether_chunk_hz")),
                     "publish_arm_tether_vis": _parse_bool(
                         cfg("publish_arm_tether_vis")
                     ),
@@ -413,7 +421,37 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "arm_tether_action_horizon",
                 default_value="0",
-                description="Number of elements to publish per predicted trajectory before switching to the newest trajectory (0 = full pred_horizon).",
+                description="Number of elements to publish per predicted trajectory in chunk mode before switching to the newest trajectory (0 = full pred_horizon).",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_tracking_mode",
+                default_value="pure_pursuit",
+                description="Target selection mode: pure_pursuit|lookahead|chunk.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_lookahead_steps",
+                default_value="8",
+                description="Constant lead index added to k* in lookahead/pure_pursuit modes (8 = 0.40s at 20 Hz).",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_ema_alpha",
+                default_value="0.35",
+                description="EMA blending factor in (0, 1] for smoothing published targets across replans.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_pursuit_window",
+                default_value="16",
+                description="Forward search window (steps) from previous k* in pure_pursuit mode (0 = full remaining chunk).",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_max_speed_mps",
+                default_value="0.0",
+                description="Optional per-point target slew-rate cap in m/s (0.0 disables clamping).",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_chunk_hz",
+                default_value="20.0",
+                description="Nominal trajectory step frequency (Hz) used for time-based fallback in lookahead/pure_pursuit modes.",
             ),
             DeclareLaunchArgument(
                 "publish_arm_tether_vis",

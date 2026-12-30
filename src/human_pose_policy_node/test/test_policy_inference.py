@@ -30,6 +30,7 @@ from human_pose_policy_node.policy_inference_node import (
     _build_robot_tether_marker_array,
     _compute_eef_tether_points,
     _decode_and_resize_frame,
+    _extract_traj_eef_positions,
     _infer_is_compressed,
     _parse_float_vec3,
     _parse_string_list,
@@ -495,6 +496,254 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
 
         args_disabled = parse_cli_args(["--no-compile-model"])
         self.assertTrue(args_disabled.no_compile_model)
+
+    def test_lookahead_mode_no_snapback_and_clamp(self) -> None:
+        q = TrajectoryStepQueue(
+            tracking_mode="lookahead",
+            lookahead_steps=4,
+            ema_alpha=1.0,
+            chunk_control_hz=20.0,
+        )
+        self.assertIsNone(q.pop_next_step(now_sec=0.0))
+
+        traj1 = np.arange(10 * 12 * 3, dtype=np.float64).reshape(10, 12, 3)
+        traj2 = (1000.0 + np.arange(10 * 12 * 3, dtype=np.float64)).reshape(10, 12, 3)
+        q.update_trajectory(traj1)
+
+        # Starts immediately at k_star=0 + lookahead=4 -> index 4
+        s0 = q.pop_next_step(now_sec=1.00)
+        np.testing.assert_allclose(s0, traj1[4])
+        self.assertEqual(q.get_tracking_status(), (0, 4, False))
+
+        # Advances via elapsed wall time at 20 Hz (0.15s = 3 steps -> k_star=3, target=7)
+        s1 = q.pop_next_step(now_sec=1.15)
+        np.testing.assert_allclose(s1, traj1[7])
+        self.assertEqual(q.get_tracking_status(), (3, 7, False))
+
+        # Clamps target index to T - 1 = 9
+        s2 = q.pop_next_step(now_sec=1.50)
+        np.testing.assert_allclose(s2, traj1[9])
+        self.assertEqual(q.get_tracking_status(), (9, 9, False))
+
+        # New chunk is adopted immediately at new_traj[lookahead], never snapping back to 0
+        q.update_trajectory(traj2)
+        s3 = q.pop_next_step(now_sec=1.55)
+        np.testing.assert_allclose(s3, traj2[4])
+        self.assertEqual(q.get_tracking_status(), (0, 4, False))
+
+    def test_ema_blending_and_slew_rate_cap(self) -> None:
+        # 1. Pure EMA blending on pose and gripper
+        q_ema = TrajectoryStepQueue(
+            tracking_mode="lookahead",
+            lookahead_steps=0,
+            ema_alpha=0.25,
+            chunk_control_hz=20.0,
+        )
+        p0 = np.zeros((2, 12, 3), dtype=np.float64)
+        g0 = np.array([0.04, 0.04], dtype=np.float64)
+        q_ema.update_trajectory(p0, g0)
+        step0 = q_ema.pop_next_step_with_gripper(now_sec=0.0)
+        assert step0 is not None
+        # First step equals raw pose/gripper (no blending from zero)
+        np.testing.assert_allclose(step0[0], 0.0)
+        self.assertAlmostEqual(step0[1], 0.04, places=9)
+
+        p1 = np.full((2, 12, 3), 1.0, dtype=np.float64)
+        g1 = np.array([0.12, 0.12], dtype=np.float64)
+        q_ema.update_trajectory(p1, g1)
+        step1 = q_ema.pop_next_step_with_gripper(now_sec=0.05)
+        assert step1 is not None
+        np.testing.assert_allclose(step1[0], 0.25)
+        self.assertAlmostEqual(step1[1], 0.06, places=9)
+
+        # 2. Slew-rate velocity cap per point
+        q_cap = TrajectoryStepQueue(
+            tracking_mode="lookahead",
+            lookahead_steps=0,
+            ema_alpha=1.0,
+            max_speed_mps=0.5,
+            chunk_control_hz=20.0,
+        )
+        q_cap.update_trajectory(p0)
+        np.testing.assert_allclose(q_cap.pop_next_step(now_sec=0.0), 0.0)
+
+        p_jump = np.zeros((2, 12, 3), dtype=np.float64)
+        p_jump[:, :, 0] = 1.0  # 1.0 m jump along X
+        q_cap.update_trajectory(p_jump)
+        # dt = 0.10 s, max_speed = 0.5 m/s -> max per-point displacement = 0.05 m
+        step_cap = q_cap.pop_next_step(now_sec=0.10)
+        assert step_cap is not None
+        norms = np.linalg.norm(step_cap, axis=1)
+        np.testing.assert_allclose(norms, 0.05, atol=1e-9)
+        np.testing.assert_allclose(step_cap[:, 0], 0.05, atol=1e-9)
+
+    def test_pure_pursuit_indexing_uturn_and_fallback(self) -> None:
+        # 1. _extract_traj_eef_positions uses midpoint of last two lever points (and N==1)
+        t_full = np.zeros((3, 12, 3), dtype=np.float64)
+        t_full[:, -2, :] = [0.2, 0.0, 0.5]
+        t_full[:, -1, :] = [0.4, 0.2, 0.5]
+        np.testing.assert_allclose(
+            _extract_traj_eef_positions(t_full),
+            np.tile([0.3, 0.1, 0.5], (3, 1)),
+        )
+        t_single = np.array([[[0.7, -0.1, 0.2]]], dtype=np.float64)
+        np.testing.assert_allclose(
+            _extract_traj_eef_positions(t_single), [[0.7, -0.1, 0.2]]
+        )
+
+        # 2. Straight motion: tracks moving EEF and compensates latency on chunk update
+        traj = np.zeros((20, 12, 3), dtype=np.float64)
+        xs = np.linspace(0.0, 0.19, 20)
+        traj[:, -2, 0] = xs - 0.1
+        traj[:, -1, 0] = xs + 0.1  # midpoint equals xs[k]
+
+        q = TrajectoryStepQueue(
+            tracking_mode="pure_pursuit",
+            lookahead_steps=5,
+            ema_alpha=1.0,
+            pursuit_search_window=12,
+        )
+        q.update_trajectory(traj)
+
+        # Live EEF at x=0.06 -> k*=6, target=11
+        s0 = q.pop_next_step(current_eef_pos=np.array([0.06, 0.0, 0.0]), now_sec=0.0)
+        np.testing.assert_allclose(s0, traj[11])
+        self.assertEqual(q.get_tracking_status(), (6, 11, True))
+
+        # Monotone within chunk: EEF slightly behind x=0.06 stays at k*=6
+        s1 = q.pop_next_step(current_eef_pos=np.array([0.02, 0.0, 0.0]), now_sec=0.05)
+        np.testing.assert_allclose(s1, traj[11])
+        self.assertEqual(q.get_tracking_status(), (6, 11, True))
+
+        # Fast physical motion to x=0.12 -> k*=12, target=17
+        s2 = q.pop_next_step(current_eef_pos=np.array([0.12, 0.0, 0.0]), now_sec=0.10)
+        np.testing.assert_allclose(s2, traj[17])
+        self.assertEqual(q.get_tracking_status(), (12, 17, True))
+
+        # New chunk whose k=0 is stale behind live EEF at x=0.08 -> jumps to k*=8, target=13
+        traj_new = traj.copy()
+        traj_new[:, 0, 2] = 0.99
+        q.update_trajectory(traj_new)
+        s3 = q.pop_next_step(current_eef_pos=np.array([0.08, 0.0, 0.0]), now_sec=0.15)
+        np.testing.assert_allclose(s3, traj_new[13])
+        self.assertEqual(q.get_tracking_status(), (8, 13, True))
+
+        # 3. U-turn / backtracking self-intersection guarded by pursuit_search_window
+        uturn = np.zeros((40, 12, 3), dtype=np.float64)
+        out_x = np.linspace(0.0, -0.15, 16)
+        back_x = np.linspace(-0.14, 0.05, 24)
+        ux = np.concatenate([out_x, back_x])
+        uturn[:, -2, 0] = ux - 0.1
+        uturn[:, -1, 0] = ux + 0.1
+        q_uturn = TrajectoryStepQueue(
+            tracking_mode="pure_pursuit",
+            lookahead_steps=6,
+            ema_alpha=1.0,
+            pursuit_search_window=10,
+        )
+        q_uturn.update_trajectory(uturn)
+        # EEF is near start x=0.0 (exact match at k=0 and near k=34 on return leg)
+        _ = q_uturn.pop_next_step(
+            current_eef_pos=np.array([0.0, 0.0, 0.0]), now_sec=0.0
+        )
+        k_star, target_idx, used_eef = q_uturn.get_tracking_status()
+        self.assertTrue(used_eef)
+        self.assertLessEqual(k_star, 2)
+        self.assertEqual(target_idx, k_star + 6)
+
+        # 4. Graceful fallback when current_eef_pos is None
+        q_fb = TrajectoryStepQueue(
+            tracking_mode="pure_pursuit",
+            lookahead_steps=4,
+            ema_alpha=1.0,
+            chunk_control_hz=20.0,
+        )
+        q_fb.update_trajectory(traj)
+        sf0 = q_fb.pop_next_step(current_eef_pos=None, now_sec=1.0)
+        np.testing.assert_allclose(sf0, traj[4])
+        self.assertEqual(q_fb.get_tracking_status(), (0, 4, False))
+        sf1 = q_fb.pop_next_step(current_eef_pos=None, now_sec=1.10)
+        np.testing.assert_allclose(sf1, traj[6])
+        self.assertEqual(q_fb.get_tracking_status(), (2, 6, False))
+
+    def test_node_pure_pursuit_integration_and_cli_defaults(self) -> None:
+        args_default = parse_cli_args([])
+        self.assertEqual(args_default.arm_tether_tracking_mode, "pure_pursuit")
+        self.assertEqual(args_default.arm_tether_lookahead_steps, 8)
+        self.assertAlmostEqual(args_default.arm_tether_ema_alpha, 0.35)
+        self.assertEqual(args_default.arm_tether_pursuit_window, 16)
+        self.assertAlmostEqual(args_default.arm_tether_max_speed_mps, 0.0)
+        self.assertAlmostEqual(args_default.arm_tether_chunk_hz, 20.0)
+
+        args_custom = parse_cli_args(
+            [
+                "--arm-tether-tracking-mode",
+                "lookahead",
+                "--arm-tether-lookahead-steps",
+                "6",
+                "--arm-tether-ema-alpha",
+                "0.5",
+                "--arm-tether-pursuit-window",
+                "12",
+                "--arm-tether-max-speed-mps",
+                "0.4",
+                "--arm-tether-chunk-hz",
+                "15.0",
+            ]
+        )
+        self.assertEqual(args_custom.arm_tether_tracking_mode, "lookahead")
+        self.assertEqual(args_custom.arm_tether_lookahead_steps, 6)
+        self.assertAlmostEqual(args_custom.arm_tether_ema_alpha, 0.5)
+        self.assertEqual(args_custom.arm_tether_pursuit_window, 12)
+        self.assertAlmostEqual(args_custom.arm_tether_max_speed_mps, 0.4)
+        self.assertAlmostEqual(args_custom.arm_tether_chunk_hz, 15.0)
+
+        node = object.__new__(HumanPosePolicyNode)
+        node._teleop_gate_lock = threading.Lock()
+        node.teleop_gate = True
+        node.publish_arm_tether_points = True
+        node.publish_arm_tether_vis = False
+        node.publish_gripper_command = False
+        node.eef_only_mode = False
+        node.arm_tether_tracking_mode = "pure_pursuit"
+        node._arm_tether_queue = TrajectoryStepQueue(
+            tracking_mode="pure_pursuit",
+            lookahead_steps=3,
+            ema_alpha=0.5,
+            pursuit_search_window=10,
+        )
+        node._arm_tether_pub = MagicMock()
+        node._arm_tether_vis_pub = None
+        node._get_current_eef_position = MagicMock(
+            return_value=np.array([0.04, 0.0, 0.0], dtype=np.float64)
+        )
+
+        traj = np.zeros((10, 12, 3), dtype=np.float64)
+        xs = np.linspace(0.0, 0.09, 10)
+        traj[:, -2, 0] = xs - 0.1
+        traj[:, -1, 0] = xs + 0.1
+        node._arm_tether_queue.update_trajectory(traj)
+
+        node._publish_next_arm_tether_step()
+        node._get_current_eef_position.assert_called_once()
+        self.assertEqual(node._arm_tether_pub.publish.call_count, 1)
+        pub_msg = node._arm_tether_pub.publish.call_args[0][0]
+        # EEF at x=0.04 -> k*=4, target=7
+        np.testing.assert_allclose(np.asarray(pub_msg.data), traj[7].reshape(-1))
+        self.assertEqual(node._arm_tether_queue.get_tracking_status(), (4, 7, True))
+
+        # Second update blends with EMA alpha=0.5
+        traj2 = traj.copy()
+        traj2[:, -2, 0] += 0.1
+        traj2[:, -1, 0] += 0.1
+        node._get_current_eef_position.return_value = np.array(
+            [0.10, 0.0, 0.0], dtype=np.float64
+        )
+        node._arm_tether_queue.update_trajectory(traj2)
+        node._publish_next_arm_tether_step()
+        pub_msg2 = node._arm_tether_pub.publish.call_args[0][0]
+        expected = 0.5 * traj[7] + 0.5 * traj2[3]
+        np.testing.assert_allclose(np.asarray(pub_msg2.data), expected.reshape(-1))
 
 
 if __name__ == "__main__":

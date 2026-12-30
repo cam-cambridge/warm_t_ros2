@@ -69,6 +69,12 @@ DEFAULT_ARM_TETHER_POINTS_TOPIC = "/vmc2/arm/tether_points"
 DEFAULT_ARM_TETHER_VIS_TOPIC = "retarget_marker"
 DEFAULT_ARM_TETHER_PUBLISH_HZ = 20.0
 DEFAULT_ARM_TETHER_ACTION_HORIZON = 0
+DEFAULT_ARM_TETHER_TRACKING_MODE = "pure_pursuit"
+DEFAULT_ARM_TETHER_LOOKAHEAD_STEPS = 8
+DEFAULT_ARM_TETHER_EMA_ALPHA = 0.35
+DEFAULT_ARM_TETHER_PURSUIT_WINDOW = 16
+DEFAULT_ARM_TETHER_MAX_SPEED_MPS = 0.0
+DEFAULT_ARM_TETHER_CHUNK_HZ = 20.0
 DEFAULT_ROBOT_NAMESPACE = "robot2"
 DEFAULT_ROBOT_SIDE = "right"
 DEFAULT_ROBOT_TETHER_SOURCE_FRAME = "world"
@@ -198,26 +204,96 @@ class GripperStateFIFO:
         return best_entry, diff_ns, len(snapshot)
 
 
-class TrajectoryStepQueue:
-    """Thread-safe queue for publishing a predicted trajectory one step at a time.
+def _extract_traj_eef_positions(traj_xyz: np.ndarray) -> np.ndarray:
+    """Extract the per-step EEF anchor position (T, 3) from a tether trajectory (T, N, 3).
 
-    Buffers the most recent predicted trajectory chunk of shape (T, N, 3) (and optional
-    synchronized gripper trajectory of shape (T,)) and yields one single-step pose (N, 3)
-    (and optional gripper distance in meters) per pop. When the active chunk finishes
-    (after `action_horizon` steps, or all `T` steps when `action_horizon == 0`),
-    it refills from the newest unconsumed trajectory chunk if one is available.
+    Uses the midpoint of the two symmetric EEF lever tether points ([-2] and [-1]),
+    which matches `eef_offset_vector` in `end_effector_frame` in both full (12-point)
+    and `eef_only_mode` (3-point) trajectories.
+    """
+    if traj_xyz.shape[1] >= 2:
+        return 0.5 * (traj_xyz[:, -2, :] + traj_xyz[:, -1, :])
+    return traj_xyz[:, 0, :]
+
+
+class TrajectoryStepQueue:
+    """Thread-safe trajectory tracker for publishing predicted tether poses.
+
+    Supports three modes:
+      - ``chunk`` (legacy): pops steps sequentially from the active chunk for
+        `action_horizon` steps (or full `T` when `action_horizon == 0`) before
+        switching to the newest pending chunk.
+      - ``lookahead``: immediately adopts the newest pending chunk and tracks a
+        constant lead offset (`k_star + lookahead_steps`) using elapsed time
+        (or step count when `now_sec` is omitted).
+      - ``pure_pursuit``: immediately adopts the newest pending chunk, finds the
+        closest forward index `k_star` to `current_eef_pos` within
+        `pursuit_search_window` (preventing U-turn jumps and advancing monotonically
+        within a chunk), and publishes `min(k_star + lookahead_steps, T - 1)`.
+
+    Optional EMA temporal blending (`ema_alpha`) and per-point velocity clamping
+    (`max_speed_mps`) smooth transitions across chunk replans so targets do not
+    teleport backward.
     """
 
-    def __init__(self, action_horizon: int = 0) -> None:
+    def __init__(
+        self,
+        action_horizon: int = 0,
+        *,
+        tracking_mode: str = "chunk",
+        lookahead_steps: int = 0,
+        ema_alpha: float = 1.0,
+        pursuit_search_window: int = DEFAULT_ARM_TETHER_PURSUIT_WINDOW,
+        max_speed_mps: float = 0.0,
+        chunk_control_hz: float = DEFAULT_ARM_TETHER_CHUNK_HZ,
+    ) -> None:
         if action_horizon < 0:
             raise ValueError(f"action_horizon must be >= 0, got {action_horizon}")
+        mode = tracking_mode.strip().lower()
+        if mode not in ("chunk", "lookahead", "pure_pursuit"):
+            raise ValueError(
+                f"Unsupported tracking_mode={tracking_mode!r}; "
+                "use chunk|lookahead|pure_pursuit"
+            )
+        if lookahead_steps < 0:
+            raise ValueError(f"lookahead_steps must be >= 0, got {lookahead_steps}")
+        if not (0.0 < ema_alpha <= 1.0):
+            raise ValueError(f"ema_alpha must be in (0, 1], got {ema_alpha}")
+        if pursuit_search_window < 0:
+            raise ValueError(
+                f"pursuit_search_window must be >= 0, got {pursuit_search_window}"
+            )
+        if max_speed_mps < 0.0:
+            raise ValueError(f"max_speed_mps must be >= 0.0, got {max_speed_mps}")
+        if chunk_control_hz <= 0.0:
+            raise ValueError(f"chunk_control_hz must be > 0.0, got {chunk_control_hz}")
+
         self._action_horizon = int(action_horizon)
+        self._tracking_mode = mode
+        self._lookahead_steps = int(lookahead_steps)
+        self._ema_alpha = float(ema_alpha)
+        self._pursuit_search_window = int(pursuit_search_window)
+        self._max_speed_mps = float(max_speed_mps)
+        self._chunk_control_hz = float(chunk_control_hz)
+
         self._lock = threading.Lock()
         self._active_steps: deque[tuple[np.ndarray, float | None]] = deque()
         self._pending_traj: np.ndarray | None = None
         self._pending_gripper: np.ndarray | None = None
         self._pending_seq: int = 0
         self._loaded_seq: int = 0
+
+        self._active_traj: np.ndarray | None = None
+        self._active_gripper: np.ndarray | None = None
+        self._active_cursor: int = 0
+        self._active_steps_since_load: int = 0
+        self._active_loaded_time: float | None = None
+        self._smoothed_pose: np.ndarray | None = None
+        self._smoothed_gripper: float | None = None
+        self._last_pub_time: float | None = None
+        self._last_k_star: int = 0
+        self._last_target_idx: int = 0
+        self._last_used_eef_tf: bool = False
 
     def update_trajectory(
         self, traj_xyz: np.ndarray, gripper_traj: np.ndarray | None = None
@@ -239,29 +315,166 @@ class TrajectoryStepQueue:
             self._pending_gripper = grip_arr.copy() if grip_arr is not None else None
             self._pending_seq += 1
 
-    def pop_next_step_with_gripper(self) -> tuple[np.ndarray, float | None] | None:
-        with self._lock:
-            if not self._active_steps:
-                if self._pending_traj is None or self._pending_seq == self._loaded_seq:
-                    return None
-                n_steps = (
-                    min(self._action_horizon, self._pending_traj.shape[0])
-                    if self._action_horizon > 0
-                    else self._pending_traj.shape[0]
-                )
-                for i in range(n_steps):
-                    g_val = (
-                        float(self._pending_gripper[i])
-                        if self._pending_gripper is not None
-                        else None
-                    )
-                    self._active_steps.append((self._pending_traj[i], g_val))
-                self._loaded_seq = self._pending_seq
-            return self._active_steps.popleft()
+    def _apply_smoothing(
+        self,
+        raw_pose: np.ndarray,
+        raw_gripper: float | None,
+        now_sec: float | None,
+    ) -> tuple[np.ndarray, float | None]:
+        """Apply optional EMA temporal blending and velocity slew-rate cap (caller holds lock)."""
+        if self._smoothed_pose is None:
+            pub_pose = raw_pose.copy()
+            pub_gripper = raw_gripper
+        else:
+            if self._ema_alpha < 1.0:
+                blended = (
+                    1.0 - self._ema_alpha
+                ) * self._smoothed_pose + self._ema_alpha * raw_pose
+            else:
+                blended = raw_pose.copy()
 
-    def pop_next_step(self) -> np.ndarray | None:
-        item = self.pop_next_step_with_gripper()
+            if self._max_speed_mps > 0.0:
+                if (
+                    now_sec is not None
+                    and self._last_pub_time is not None
+                    and now_sec > self._last_pub_time
+                ):
+                    dt = now_sec - self._last_pub_time
+                else:
+                    dt = 1.0 / self._chunk_control_hz
+                max_step = self._max_speed_mps * dt
+                delta = blended - self._smoothed_pose
+                norms = np.linalg.norm(delta, axis=1, keepdims=True)
+                scale = np.minimum(1.0, max_step / np.maximum(norms, 1e-12))
+                pub_pose = self._smoothed_pose + delta * scale
+            else:
+                pub_pose = blended
+
+            if raw_gripper is None:
+                pub_gripper = None
+            elif self._smoothed_gripper is None:
+                pub_gripper = raw_gripper
+            else:
+                pub_gripper = (
+                    1.0 - self._ema_alpha
+                ) * self._smoothed_gripper + self._ema_alpha * raw_gripper
+
+        self._smoothed_pose = pub_pose.copy()
+        self._smoothed_gripper = pub_gripper
+        self._last_pub_time = now_sec
+        return pub_pose, pub_gripper
+
+    def pop_next_step_with_gripper(
+        self,
+        *,
+        current_eef_pos: np.ndarray | None = None,
+        now_sec: float | None = None,
+    ) -> tuple[np.ndarray, float | None] | None:
+        with self._lock:
+            if self._tracking_mode == "chunk":
+                if not self._active_steps:
+                    if (
+                        self._pending_traj is None
+                        or self._pending_seq == self._loaded_seq
+                    ):
+                        return None
+                    n_steps = (
+                        min(self._action_horizon, self._pending_traj.shape[0])
+                        if self._action_horizon > 0
+                        else self._pending_traj.shape[0]
+                    )
+                    for i in range(n_steps):
+                        g_val = (
+                            float(self._pending_gripper[i])
+                            if self._pending_gripper is not None
+                            else None
+                        )
+                        self._active_steps.append((self._pending_traj[i], g_val))
+                    self._loaded_seq = self._pending_seq
+                raw_pose, raw_gripper = self._active_steps.popleft()
+                return self._apply_smoothing(raw_pose, raw_gripper, now_sec)
+
+            # Continuous tracking modes: 'lookahead' and 'pure_pursuit'
+            if self._pending_traj is not None and self._pending_seq != self._loaded_seq:
+                self._active_traj = self._pending_traj
+                self._active_gripper = self._pending_gripper
+                self._loaded_seq = self._pending_seq
+                self._active_cursor = 0
+                self._active_steps_since_load = 0
+                self._active_loaded_time = now_sec
+
+            if self._active_traj is None:
+                return None
+
+            t_len = self._active_traj.shape[0]
+            used_eef = False
+            k_star: int | None = None
+
+            if self._tracking_mode == "pure_pursuit" and current_eef_pos is not None:
+                eef = np.asarray(current_eef_pos, dtype=np.float64).reshape(-1)
+                if eef.shape == (3,) and np.isfinite(eef).all():
+                    traj_eef = _extract_traj_eef_positions(self._active_traj)
+                    search_start = min(self._active_cursor, t_len - 1)
+                    if self._pursuit_search_window > 0:
+                        search_end = min(
+                            t_len - 1, search_start + self._pursuit_search_window
+                        )
+                    else:
+                        search_end = t_len - 1
+                    dists_sq = np.sum(
+                        (traj_eef[search_start : search_end + 1] - eef) ** 2, axis=1
+                    )
+                    k_star = search_start + int(np.argmin(dists_sq))
+                    self._active_cursor = k_star
+                    used_eef = True
+
+            if k_star is None:
+                if now_sec is not None and self._active_loaded_time is not None:
+                    elapsed_steps = int(
+                        round(
+                            max(0.0, now_sec - self._active_loaded_time)
+                            * self._chunk_control_hz
+                        )
+                    )
+                    k_star = min(max(self._active_cursor, elapsed_steps), t_len - 1)
+                else:
+                    k_star = min(
+                        max(self._active_cursor, self._active_steps_since_load),
+                        t_len - 1,
+                    )
+                self._active_cursor = k_star
+
+            self._active_steps_since_load += 1
+            target_idx = min(k_star + self._lookahead_steps, t_len - 1)
+            raw_pose = self._active_traj[target_idx]
+            raw_gripper = (
+                float(self._active_gripper[target_idx])
+                if self._active_gripper is not None
+                else None
+            )
+            self._last_k_star = k_star
+            self._last_target_idx = target_idx
+            self._last_used_eef_tf = used_eef
+            return self._apply_smoothing(raw_pose, raw_gripper, now_sec)
+
+    def pop_next_step(
+        self,
+        *,
+        current_eef_pos: np.ndarray | None = None,
+        now_sec: float | None = None,
+    ) -> np.ndarray | None:
+        item = self.pop_next_step_with_gripper(
+            current_eef_pos=current_eef_pos, now_sec=now_sec
+        )
         return item[0] if item is not None else None
+
+    def get_tracking_status(self) -> tuple[int, int, bool]:
+        with self._lock:
+            return (
+                self._last_k_star,
+                self._last_target_idx,
+                self._last_used_eef_tf,
+            )
 
     def __len__(self) -> int:
         with self._lock:
@@ -771,6 +984,30 @@ class HumanPosePolicyNode(Node):
             int(cli_defaults["arm_tether_action_horizon"]),
         )
         self.declare_parameter(
+            "arm_tether_tracking_mode",
+            str(cli_defaults["arm_tether_tracking_mode"]),
+        )
+        self.declare_parameter(
+            "arm_tether_lookahead_steps",
+            int(cli_defaults["arm_tether_lookahead_steps"]),
+        )
+        self.declare_parameter(
+            "arm_tether_ema_alpha",
+            float(cli_defaults["arm_tether_ema_alpha"]),
+        )
+        self.declare_parameter(
+            "arm_tether_pursuit_window",
+            int(cli_defaults["arm_tether_pursuit_window"]),
+        )
+        self.declare_parameter(
+            "arm_tether_max_speed_mps",
+            float(cli_defaults["arm_tether_max_speed_mps"]),
+        )
+        self.declare_parameter(
+            "arm_tether_chunk_hz",
+            float(cli_defaults["arm_tether_chunk_hz"]),
+        )
+        self.declare_parameter(
             "publish_arm_tether_vis",
             bool(cli_defaults["publish_arm_tether_vis"]),
         )
@@ -928,6 +1165,24 @@ class HumanPosePolicyNode(Node):
             raise ValueError(
                 f"arm_tether_action_horizon must be >= 0, got {self.arm_tether_action_horizon}"
             )
+        self.arm_tether_tracking_mode = (
+            str(self.get_parameter("arm_tether_tracking_mode").value).strip().lower()
+        )
+        self.arm_tether_lookahead_steps = int(
+            self.get_parameter("arm_tether_lookahead_steps").value
+        )
+        self.arm_tether_ema_alpha = float(
+            self.get_parameter("arm_tether_ema_alpha").value
+        )
+        self.arm_tether_pursuit_window = int(
+            self.get_parameter("arm_tether_pursuit_window").value
+        )
+        self.arm_tether_max_speed_mps = float(
+            self.get_parameter("arm_tether_max_speed_mps").value
+        )
+        self.arm_tether_chunk_hz = float(
+            self.get_parameter("arm_tether_chunk_hz").value
+        )
         self.publish_arm_tether_vis = bool(
             self.get_parameter("publish_arm_tether_vis").value
         )
@@ -1210,7 +1465,13 @@ class HumanPosePolicyNode(Node):
         self._gripper_cmd_pub = None
         self._arm_tether_timer = None
         self._arm_tether_queue = TrajectoryStepQueue(
-            action_horizon=self.arm_tether_action_horizon
+            action_horizon=self.arm_tether_action_horizon,
+            tracking_mode=self.arm_tether_tracking_mode,
+            lookahead_steps=self.arm_tether_lookahead_steps,
+            ema_alpha=self.arm_tether_ema_alpha,
+            pursuit_search_window=self.arm_tether_pursuit_window,
+            max_speed_mps=self.arm_tether_max_speed_mps,
+            chunk_control_hz=self.arm_tether_chunk_hz,
         )
         if self.publish_arm_tether_points:
             self._arm_tether_pub = self.create_publisher(
@@ -1224,11 +1485,12 @@ class HumanPosePolicyNode(Node):
             self._gripper_cmd_pub = self.create_publisher(
                 Float64, self.gripper_command_topic, QoSProfile(depth=10)
             )
-        if (
+        arm_tether_active = (
             self.publish_arm_tether_points
             or self.publish_arm_tether_vis
             or (self.predict_gripper and self.publish_gripper_command)
-        ) and self.arm_tether_publish_hz > 0.0:
+        )
+        if arm_tether_active and self.arm_tether_publish_hz > 0.0:
             self._arm_tether_timer = self.create_timer(
                 1.0 / self.arm_tether_publish_hz,
                 self._publish_next_arm_tether_step,
@@ -1240,7 +1502,10 @@ class HumanPosePolicyNode(Node):
         self._urdf_sub = None
         self._robot_tether_pub = None
         self._robot_tether_timer = None
-        if self.publish_robot_tether_points:
+        need_tf = self.publish_robot_tether_points or (
+            self.arm_tether_tracking_mode == "pure_pursuit" and arm_tether_active
+        )
+        if need_tf:
             self._tf_buffer = Buffer()
             self._tf_listener = TransformListener(self._tf_buffer, self)
             urdf_qos = QoSProfile(
@@ -1251,6 +1516,7 @@ class HumanPosePolicyNode(Node):
             self._urdf_sub = self.create_subscription(
                 String, self.robot_description_topic, self._on_urdf, urdf_qos
             )
+        if self.publish_robot_tether_points:
             self._robot_tether_pub = self.create_publisher(
                 MarkerArray, self.robot_tether_points_topic, QoSProfile(depth=10)
             )
@@ -1275,7 +1541,7 @@ class HumanPosePolicyNode(Node):
             f"gripper_in={'OFF' if not self.include_gripper_proprio else f'{self.gripper_state_topic} (fifo={self.gripper_fifo_size}, default={self.default_gripper_distance})'} | "
             f"pub={self.output_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}x{self.num_points}x{self.point_dim}) | "
             f"gripper_out={'OFF' if not self.predict_gripper else f'traj={self.gripper_trajectory_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}) cmd={gripper_cmd_desc} clip=[{self.cfg.gripper_clip_min:.3f},{self.cfg.gripper_clip_max:.3f}]m'} | "
-            f"arm_tether={'OFF' if not self.publish_arm_tether_points else f'{self.arm_tether_points_topic} (Float64MultiArray, hz={self.arm_tether_publish_hz:.1f}, horizon={self.arm_tether_action_horizon or self.cfg.pred_horizon}, teleop_gate=closed)'} | "
+            f"arm_tether={'OFF' if not self.publish_arm_tether_points else f'{self.arm_tether_points_topic} (Float64MultiArray, hz={self.arm_tether_publish_hz:.1f}, mode={self.arm_tether_tracking_mode}, lead={self.arm_tether_lookahead_steps}, ema={self.arm_tether_ema_alpha:.2f}, pursuit_win={self.arm_tether_pursuit_window}, max_speed={self.arm_tether_max_speed_mps:.2f}m/s, chunk_hz={self.arm_tether_chunk_hz:.1f}, horizon={self.arm_tether_action_horizon or self.cfg.pred_horizon}, teleop_gate=closed)'} | "
             f"arm_tether_vis={'OFF' if not self.publish_arm_tether_vis else f'{self.arm_tether_vis_topic} (MarkerArray, frame={self.arm_tether_vis_frame})'} | "
             f"robot_tether={'OFF' if not self.publish_robot_tether_points else f'{self.robot_tether_points_topic} (ns={self.robot_namespace}, side={self.robot_side})'} | "
             f"loop={self.inference_hz:.1f}Hz ddim_steps={self.num_inference_steps} "
@@ -1610,6 +1876,61 @@ class HumanPosePolicyNode(Node):
         )
         self._robot_tether_pub.publish(ma)
 
+    def _get_current_eef_position(self) -> np.ndarray | None:
+        """Lookup current EEF anchor position (with `eef_offset_vector`) in trajectory frame."""
+        tf_buffer = getattr(self, "_tf_buffer", None)
+        with self._robot_cfg_lock:
+            end_effector_frame = self._end_effector_frame
+
+        if tf_buffer is None or not end_effector_frame:
+            self.get_logger().warning(
+                "Pure-pursuit EEF TF unavailable (waiting for TF buffer / end_effector_frame); "
+                "falling back to time-based lookahead.",
+                throttle_duration_sec=5.0,
+            )
+            return None
+
+        eef_frame = _qualify_frame(self.robot_namespace, end_effector_frame)
+        target_frames: list[str] = [self.arm_tether_vis_frame]
+        if (
+            self.robot_tether_source_frame
+            and self.robot_tether_source_frame != self.arm_tether_vis_frame
+        ):
+            target_frames.append(self.robot_tether_source_frame)
+
+        offset = self.eef_offset_vector
+        last_exc: Exception | None = None
+        for target_frame in target_frames:
+            try:
+                transform = tf_buffer.lookup_transform(
+                    target_frame,
+                    eef_frame,
+                    rclpy.time.Time(),
+                )
+                pt = tf2_geometry_msgs.do_transform_point(
+                    PointStamped(
+                        header=Header(frame_id=eef_frame),
+                        point=Point(
+                            x=float(offset[0]),
+                            y=float(offset[1]),
+                            z=float(offset[2]),
+                        ),
+                    ),
+                    transform,
+                ).point
+                pos = np.array([pt.x, pt.y, pt.z], dtype=np.float64)
+                if np.isfinite(pos).all():
+                    return pos
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+
+        self.get_logger().warning(
+            f"Failed to lookup EEF TF {eef_frame} in {target_frames}: {last_exc}; "
+            "falling back to time-based lookahead.",
+            throttle_duration_sec=5.0,
+        )
+        return None
+
     # ------------------------------------------------------------------
     # Self-Contained Inference Loop
     # ------------------------------------------------------------------
@@ -1711,7 +2032,19 @@ class HumanPosePolicyNode(Node):
             or publish_gripper
         ):
             return
-        step = self._arm_tether_queue.pop_next_step_with_gripper()
+        tracking_mode = getattr(self, "arm_tether_tracking_mode", "chunk")
+        if tracking_mode == "pure_pursuit":
+            current_eef = self._get_current_eef_position()
+            step = self._arm_tether_queue.pop_next_step_with_gripper(
+                current_eef_pos=current_eef,
+                now_sec=time.monotonic(),
+            )
+        elif tracking_mode == "lookahead":
+            step = self._arm_tether_queue.pop_next_step_with_gripper(
+                now_sec=time.monotonic()
+            )
+        else:
+            step = self._arm_tether_queue.pop_next_step_with_gripper()
         if step is None:
             return
         step_xyz, step_gripper = step
@@ -1902,11 +2235,16 @@ class HumanPosePolicyNode(Node):
                 ):
                     elapsed = now - last_stat_log
                     hz = iters_since_log / max(elapsed, 1e-6)
+                    k_star, target_idx, used_eef_tf = (
+                        self._arm_tether_queue.get_tracking_status()
+                    )
                     self.get_logger().info(
                         f"Inference: {hz:.1f} Hz | avg_infer={infer_ms_accum / iters_since_log:.1f} ms | "
                         f"avg_joint_dt={match_ms_accum / iters_since_log:.2f} ms | "
                         f"avg_cam_skew={cam_skew_ms_accum / iters_since_log:.2f} ms | "
-                        f"fifo={fifo_len}/{self._joint_fifo.maxlen}"
+                        f"fifo={fifo_len}/{self._joint_fifo.maxlen} | "
+                        f"track={self.arm_tether_tracking_mode} k*={k_star} idx={target_idx} "
+                        f"eef_tf={'ok' if used_eef_tf else 'fallback'}"
                     )
                     last_stat_log = now
                     iters_since_log = 0
@@ -2153,7 +2491,43 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
         "--arm-tether-action-horizon",
         type=int,
         default=DEFAULT_ARM_TETHER_ACTION_HORIZON,
-        help="Steps to publish from each predicted trajectory before switching to the newest trajectory (0 = full pred_horizon).",
+        help="Steps to publish from each predicted trajectory in chunk mode before switching to the newest trajectory (0 = full pred_horizon).",
+    )
+    parser.add_argument(
+        "--arm-tether-tracking-mode",
+        choices=["pure_pursuit", "lookahead", "chunk"],
+        default=DEFAULT_ARM_TETHER_TRACKING_MODE,
+        help="Target selection mode: pure_pursuit (EEF progress + lookahead), lookahead (time progress + lookahead), or chunk (legacy sequential stepping).",
+    )
+    parser.add_argument(
+        "--arm-tether-lookahead-steps",
+        type=int,
+        default=DEFAULT_ARM_TETHER_LOOKAHEAD_STEPS,
+        help="Constant lead index added to k* in lookahead/pure_pursuit modes (e.g. 8 = 0.40s at 20 Hz).",
+    )
+    parser.add_argument(
+        "--arm-tether-ema-alpha",
+        type=float,
+        default=DEFAULT_ARM_TETHER_EMA_ALPHA,
+        help="EMA blending factor in (0, 1] for smoothing published targets across replans (1.0 disables smoothing).",
+    )
+    parser.add_argument(
+        "--arm-tether-pursuit-window",
+        type=int,
+        default=DEFAULT_ARM_TETHER_PURSUIT_WINDOW,
+        help="Forward search window (steps) from previous k* in pure_pursuit mode to avoid jumping onto backtracking U-turns (0 = full remaining chunk).",
+    )
+    parser.add_argument(
+        "--arm-tether-max-speed-mps",
+        type=float,
+        default=DEFAULT_ARM_TETHER_MAX_SPEED_MPS,
+        help="Optional per-point target slew-rate cap in m/s (0.0 disables clamping).",
+    )
+    parser.add_argument(
+        "--arm-tether-chunk-hz",
+        type=float,
+        default=DEFAULT_ARM_TETHER_CHUNK_HZ,
+        help="Nominal trajectory step frequency (Hz) used for time-based progress fallback in lookahead/pure_pursuit modes.",
     )
     parser.add_argument(
         "--disable-arm-tether-vis",
@@ -2230,6 +2604,12 @@ def main(argv: list[str] | None = None) -> None:
         "arm_tether_points_topic": args.arm_tether_points_topic,
         "arm_tether_publish_hz": args.arm_tether_publish_hz,
         "arm_tether_action_horizon": args.arm_tether_action_horizon,
+        "arm_tether_tracking_mode": args.arm_tether_tracking_mode,
+        "arm_tether_lookahead_steps": args.arm_tether_lookahead_steps,
+        "arm_tether_ema_alpha": args.arm_tether_ema_alpha,
+        "arm_tether_pursuit_window": args.arm_tether_pursuit_window,
+        "arm_tether_max_speed_mps": args.arm_tether_max_speed_mps,
+        "arm_tether_chunk_hz": args.arm_tether_chunk_hz,
         "publish_arm_tether_vis": not args.disable_arm_tether_vis,
         "arm_tether_vis_topic": args.arm_tether_vis_topic,
         "arm_tether_vis_frame": args.arm_tether_vis_frame,
