@@ -365,7 +365,7 @@ class PotentialFieldPolicyNode(Node):
                 "No policy_ckpt provided. Pass --policy-ckpt <path>, -p policy_ckpt:=<path>, "
                 "or set POTENTIAL_FIELD_CKPT."
             )
-        self.policy_ckpt_path = Path(ckpt_str)
+        self.policy_ckpt_path = Path(ckpt_str).expanduser()
         if not self.policy_ckpt_path.is_file():
             raise FileNotFoundError(f"Policy checkpoint not found: {self.policy_ckpt_path}")
 
@@ -644,16 +644,37 @@ class PotentialFieldPolicyNode(Node):
 
         if compile_model and self.device.type == "cuda":
             try:
-                compiled = torch.compile(_core_fn, mode="reduce-overhead")
                 q_w = torch.zeros(1, NUM_JOINTS, device=self.device, dtype=torch.float32)
                 dq_w = torch.zeros_like(q_w)
                 c_w = torch.zeros(1, cfg.obs_cond_dim, device=self.device, dtype=torch.float32)
+                # Pre-populate fr3_kinematics constant cache eagerly BEFORE CUDAGraph capture
+                # so cached tensors are never owned by the CUDAGraph static memory pool.
+                with torch.no_grad():
+                    _ = _core_fn(q_w, dq_w, c_w)
+                torch.cuda.synchronize()
+
+                compiled = torch.compile(_core_fn, mode="reduce-overhead")
+                mark_step = getattr(torch.compiler, "cudagraph_mark_step_begin", None)
+
+                def _compiled_wrapper(
+                    q_t: torch.Tensor, dq_t: torch.Tensor, ctx_t: torch.Tensor
+                ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+                    if mark_step is not None:
+                        mark_step()
+                    p_r, f_c, tau, grip = compiled(q_t, dq_t, ctx_t)
+                    return (
+                        p_r.clone(),
+                        f_c.clone(),
+                        tau.clone(),
+                        grip.clone() if grip is not None else None,
+                    )
+
                 with torch.no_grad():
                     for _ in range(3):
-                        _ = compiled(q_w, dq_w, c_w)
+                        _ = _compiled_wrapper(q_w, dq_w, c_w)
                 torch.cuda.synchronize()
                 self.get_logger().info("Compiled fast force+torque loop (func.grad+reduce-overhead).")
-                return compiled
+                return _compiled_wrapper
             except Exception as exc:
                 self.get_logger().warning(f"torch.compile skipped ({exc}); using eager fast loop.")
         return _core_fn
