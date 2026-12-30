@@ -2,15 +2,18 @@
 """ROS 2 Humble inference node for the Human Pose Diffusion Policy (with or without VAE decoder).
 
 Subscribes to:
-  - 2 RGB camera topics (sensor_msgs/CompressedImage or sensor_msgs/Image)
+  - 2 RGB camera topics (sensor_msgs/CompressedImage or sensor_msgs/Image), buffered into bounded FIFOs
   - Robot joint state topic (sensor_msgs/JointState), buffered into a bounded FIFO
+  - Optional robot gripper distance topic (std_msgs/Float64), buffered into a bounded FIFO
 
 Runs a self-contained inference loop in a dedicated thread that:
-  1. Takes the latest frames from both camera topics
-  2. Finds the best timestamp-matched robot joint state from the limited-size FIFO
-  3. Decodes, resizes, and serializes images + proprioception into model input tensors
-  4. Runs Diffusion Policy inference (and optional VAE decoding when target_space == 'latent')
-  5. Publishes the predicted 3D Cartesian human pose trajectory as a MultiArray message
+  1. Uses the reference camera's latest timestamp (default: cam0) and historical offsets
+     (t_ref - k * obs_step_ms, default 50 ms) to retrieve timestamp-synchronized camera,
+     joint state, and gripper readings from their bounded FIFOs
+  2. Decodes (with a bounded LRU cache), resizes, and serializes images + proprioception
+     into model input tensors ordered oldest-to-newest
+  3. Runs Diffusion Policy inference (and optional VAE decoding when target_space == 'latent')
+  4. Publishes the predicted 3D Cartesian human pose trajectory as a MultiArray message
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import signal
 import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -60,6 +63,9 @@ _PIL_BICUBIC = getattr(PILImage, "Resampling", PILImage).BICUBIC
 
 DEFAULT_CAM0_TOPIC = "/in_hand_camera/image_raw/compressed"
 DEFAULT_CAM1_TOPIC = "/third_person_camera/image_raw/compressed"
+DEFAULT_CAM_FIFO_SIZE = 60
+DEFAULT_OBS_STEP_MS = 50.0
+DEFAULT_TIMESTAMP_MATCH_MODE = "cam0"
 DEFAULT_JOINT_STATE_TOPIC = "/robot2/franka/joint_states"
 DEFAULT_GRIPPER_STATE_TOPIC = "/gripper/current_distance"
 DEFAULT_OUTPUT_TOPIC = "/human_pose_trajectory"
@@ -108,6 +114,256 @@ class CameraFrame:
     width: int = 0
     encoding: str = ""
     step: int = 0
+
+
+class CameraFrameFIFO:
+    """Thread-safe bounded FIFO buffer for timestamped camera frames."""
+
+    def __init__(self, maxlen: int) -> None:
+        if maxlen < 1:
+            raise ValueError(f"cam_fifo_size must be >= 1, got {maxlen}")
+        self._buf: deque[CameraFrame] = deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+
+    @property
+    def maxlen(self) -> int:
+        assert self._buf.maxlen is not None
+        return self._buf.maxlen
+
+    def push(self, frame: CameraFrame) -> None:
+        with self._lock:
+            self._buf.append(frame)
+
+    def latest(self) -> CameraFrame | None:
+        with self._lock:
+            return self._buf[-1] if self._buf else None
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._buf)
+
+    def find_closest(
+        self, target_timestamp_ns: int
+    ) -> tuple[CameraFrame, int, int] | None:
+        """Find the FIFO frame whose timestamp is closest to target_timestamp_ns.
+
+        Returns:
+            (best_frame, abs_time_diff_ns, fifo_len) or None if FIFO is empty.
+        """
+        with self._lock:
+            if not self._buf:
+                return None
+            snapshot = list(self._buf)
+
+        best_frame = min(
+            snapshot, key=lambda f: abs(f.timestamp_ns - target_timestamp_ns)
+        )
+        diff_ns = abs(best_frame.timestamp_ns - target_timestamp_ns)
+        return best_frame, diff_ns, len(snapshot)
+
+
+class _DecodedFrameCache:
+    """Bounded LRU cache for decoded/resized camera tensors on the inference thread.
+
+    Avoids decoding and resizing the same frame twice when it reappears in a
+    historical observation slot (e.g., t_ref - 50 ms). Returned tensors must be
+    treated as read-only (do not mutate in-place).
+    """
+
+    def __init__(self, maxlen: int) -> None:
+        if maxlen < 1:
+            raise ValueError(f"cache maxlen must be >= 1, got {maxlen}")
+        self._maxlen = int(maxlen)
+        self._cache: OrderedDict[tuple[int, int], torch.Tensor] = OrderedDict()
+
+    def get_or_decode(
+        self, cam_idx: int, frame: CameraFrame, img_size: int
+    ) -> torch.Tensor:
+        key = (int(cam_idx), int(frame.seq))
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            return cached
+        decoded = _decode_and_resize_frame(frame, img_size)
+        self._cache[key] = decoded
+        while len(self._cache) > self._maxlen:
+            self._cache.popitem(last=False)
+        return decoded
+
+
+@dataclass(frozen=True)
+class SyncedObsWindow:
+    """Timestamp-synchronized observation window ordered oldest-to-newest."""
+
+    ref_timestamp_ns: int
+    index_timestamps_ns: list[int]
+    cam0_frames: list[CameraFrame]
+    cam1_frames: list[CameraFrame]
+    proprios: list[np.ndarray]
+    max_joint_diff_ms: float
+    max_cam_skew_ms: float
+    max_gripper_diff_ms: float
+    hist_span_ms: float
+    joint_fifo_len: int
+    cam0_fifo_len: int
+    cam1_fifo_len: int
+
+
+def _select_reference_timestamp(mode: str, ts0_ns: int, ts1_ns: int) -> int:
+    if mode == "cam0":
+        return ts0_ns
+    if mode == "cam1":
+        return ts1_ns
+    if mode == "midpoint":
+        return (ts0_ns + ts1_ns) // 2
+    if mode == "latest":
+        return max(ts0_ns, ts1_ns)
+    raise ValueError(
+        f"Unsupported timestamp_match_mode={mode!r}; use cam0|cam1|midpoint|latest"
+    )
+
+
+def _sample_synchronized_window(
+    cam0_fifo: CameraFrameFIFO,
+    cam1_fifo: CameraFrameFIFO,
+    joint_fifo: JointStateFIFO,
+    gripper_fifo: GripperStateFIFO | None,
+    *,
+    obs_horizon: int,
+    obs_step_ms: float,
+    timestamp_match_mode: str,
+    include_gripper_proprio: bool,
+    default_gripper_distance: float,
+) -> SyncedObsWindow | None:
+    """Sample an `obs_horizon` observation window indexed by reference timestamps.
+
+    For each slot k in [0 .. obs_horizon - 1] (oldest to newest), computes the desired
+    timestamp `t_ref - (obs_horizon - 1 - k) * obs_step_ms`. In ``cam0`` / ``cam1``
+    modes, selects the reference camera frame closest to that desired timestamp and
+    uses that frame's actual timestamp to index the other camera, joint state, and
+    gripper buffers. In ``midpoint`` / ``latest`` modes, selects both cameras closest
+    to the desired timestamp and indexes joint/gripper from their combined timestamp.
+    """
+    if obs_horizon < 1:
+        raise ValueError(f"obs_horizon must be >= 1, got {obs_horizon}")
+    if obs_step_ms <= 0.0:
+        raise ValueError(f"obs_step_ms must be > 0.0, got {obs_step_ms}")
+
+    latest_cam0 = cam0_fifo.latest()
+    latest_cam1 = cam1_fifo.latest()
+    if latest_cam0 is None or latest_cam1 is None or len(joint_fifo) == 0:
+        return None
+    if (
+        include_gripper_proprio
+        and (gripper_fifo is None or len(gripper_fifo) == 0)
+        and default_gripper_distance < 0.0
+    ):
+        return None
+
+    ref_ts_ns = _select_reference_timestamp(
+        timestamp_match_mode, latest_cam0.timestamp_ns, latest_cam1.timestamp_ns
+    )
+    step_ns = int(round(obs_step_ms * 1e6))
+
+    index_timestamps_ns: list[int] = []
+    cam0_frames: list[CameraFrame] = []
+    cam1_frames: list[CameraFrame] = []
+    proprios: list[np.ndarray] = []
+
+    max_joint_diff_ms = 0.0
+    max_cam_skew_ms = 0.0
+    max_gripper_diff_ms = 0.0
+    joint_fifo_len = 0
+    cam0_fifo_len = 0
+    cam1_fifo_len = 0
+
+    for k in range(obs_horizon):
+        desired_ts_ns = ref_ts_ns - (obs_horizon - 1 - k) * step_ns
+
+        if timestamp_match_mode == "cam0":
+            c0_match = cam0_fifo.find_closest(desired_ts_ns)
+            if c0_match is None:
+                return None
+            c0_frame, _, c0_len = c0_match
+            idx_ts_ns = c0_frame.timestamp_ns
+            c1_match = cam1_fifo.find_closest(idx_ts_ns)
+            if c1_match is None:
+                return None
+            c1_frame, _, c1_len = c1_match
+        elif timestamp_match_mode == "cam1":
+            c1_match = cam1_fifo.find_closest(desired_ts_ns)
+            if c1_match is None:
+                return None
+            c1_frame, _, c1_len = c1_match
+            idx_ts_ns = c1_frame.timestamp_ns
+            c0_match = cam0_fifo.find_closest(idx_ts_ns)
+            if c0_match is None:
+                return None
+            c0_frame, _, c0_len = c0_match
+        else:
+            c0_match = cam0_fifo.find_closest(desired_ts_ns)
+            c1_match = cam1_fifo.find_closest(desired_ts_ns)
+            if c0_match is None or c1_match is None:
+                return None
+            c0_frame, _, c0_len = c0_match
+            c1_frame, _, c1_len = c1_match
+            idx_ts_ns = _select_reference_timestamp(
+                timestamp_match_mode, c0_frame.timestamp_ns, c1_frame.timestamp_ns
+            )
+
+        j_match = joint_fifo.find_closest(idx_ts_ns)
+        if j_match is None:
+            return None
+        joint_entry, j_diff_ns, j_len = j_match
+        proprio_vec = joint_entry.proprio.copy()
+
+        g_diff_ms = 0.0
+        if include_gripper_proprio:
+            g_match = (
+                gripper_fifo.find_closest(idx_ts_ns)
+                if gripper_fifo is not None
+                else None
+            )
+            if g_match is not None:
+                grip_val = g_match[0].distance
+                g_diff_ms = g_match[1] / 1e6
+            elif default_gripper_distance >= 0.0:
+                grip_val = default_gripper_distance
+            else:
+                return None
+            proprio_vec = np.concatenate(
+                [proprio_vec, np.array([grip_val], dtype=np.float32)], axis=0
+            )
+
+        index_timestamps_ns.append(idx_ts_ns)
+        cam0_frames.append(c0_frame)
+        cam1_frames.append(c1_frame)
+        proprios.append(proprio_vec)
+
+        max_joint_diff_ms = max(max_joint_diff_ms, j_diff_ns / 1e6)
+        max_cam_skew_ms = max(
+            max_cam_skew_ms, abs(c0_frame.timestamp_ns - c1_frame.timestamp_ns) / 1e6
+        )
+        max_gripper_diff_ms = max(max_gripper_diff_ms, g_diff_ms)
+        joint_fifo_len = j_len
+        cam0_fifo_len = c0_len
+        cam1_fifo_len = c1_len
+
+    hist_span_ms = (index_timestamps_ns[-1] - index_timestamps_ns[0]) / 1e6
+    return SyncedObsWindow(
+        ref_timestamp_ns=ref_ts_ns,
+        index_timestamps_ns=index_timestamps_ns,
+        cam0_frames=cam0_frames,
+        cam1_frames=cam1_frames,
+        proprios=proprios,
+        max_joint_diff_ms=max_joint_diff_ms,
+        max_cam_skew_ms=max_cam_skew_ms,
+        max_gripper_diff_ms=max_gripper_diff_ms,
+        hist_span_ms=hist_span_ms,
+        joint_fifo_len=joint_fifo_len,
+        cam0_fifo_len=cam0_fifo_len,
+        cam1_fifo_len=cam1_fifo_len,
+    )
 
 
 @dataclass(frozen=True)
@@ -885,6 +1141,8 @@ class HumanPosePolicyNode(Node):
         self.declare_parameter("output_msg_type", str(cli_defaults["output_msg_type"]))
         self.declare_parameter("joint_names", list(cli_defaults["joint_names"]))
         self.declare_parameter("proprio_mode", str(cli_defaults["proprio_mode"]))
+        self.declare_parameter("cam_fifo_size", int(cli_defaults["cam_fifo_size"]))
+        self.declare_parameter("obs_step_ms", float(cli_defaults["obs_step_ms"]))
         self.declare_parameter("joint_fifo_size", int(cli_defaults["joint_fifo_size"]))
         self.declare_parameter(
             "gripper_fifo_size", int(cli_defaults["gripper_fifo_size"])
@@ -1047,6 +1305,8 @@ class HumanPosePolicyNode(Node):
             str(x) for x in self.get_parameter("joint_names").value
         )
         requested_proprio_mode = str(self.get_parameter("proprio_mode").value)
+        self.cam_fifo_size = int(self.get_parameter("cam_fifo_size").value)
+        self.obs_step_ms = float(self.get_parameter("obs_step_ms").value)
         self.joint_fifo_size = int(self.get_parameter("joint_fifo_size").value)
         self.gripper_fifo_size = int(self.get_parameter("gripper_fifo_size").value)
         self.default_gripper_distance = float(
@@ -1199,10 +1459,12 @@ class HumanPosePolicyNode(Node):
             else _qualify_frame(self.robot_namespace, "world")
         )
 
+        if self.obs_step_ms <= 0.0:
+            raise ValueError(f"obs_step_ms must be > 0.0, got {self.obs_step_ms}")
         if self.timestamp_match_mode not in ("midpoint", "cam0", "cam1", "latest"):
             raise ValueError(
                 f"Unsupported timestamp_match_mode={self.timestamp_match_mode!r}; "
-                "use midpoint|cam0|cam1|latest"
+                "use cam0|cam1|midpoint|latest"
             )
         if self.output_msg_type not in ("float64", "float32"):
             raise ValueError(
@@ -1336,12 +1598,15 @@ class HumanPosePolicyNode(Node):
         # Warmup model so first live inference has low latency
         self._warmup_model()
 
-        # Sensor state buffers
+        # Sensor state buffers (all streams buffered with timestamps)
         self._cam_lock = threading.Lock()
-        self._latest_cam0: CameraFrame | None = None
-        self._latest_cam1: CameraFrame | None = None
         self._cam0_seq = 0
         self._cam1_seq = 0
+        self._cam0_fifo = CameraFrameFIFO(maxlen=self.cam_fifo_size)
+        self._cam1_fifo = CameraFrameFIFO(maxlen=self.cam_fifo_size)
+        self._decoded_cam_cache = _DecodedFrameCache(
+            maxlen=max(16, self.cfg.obs_horizon * 4)
+        )
         self._joint_fifo = JointStateFIFO(maxlen=self.joint_fifo_size)
         self._gripper_fifo: GripperStateFIFO | None = (
             GripperStateFIFO(maxlen=self.gripper_fifo_size)
@@ -1349,10 +1614,6 @@ class HumanPosePolicyNode(Node):
             else None
         )
         self._warned_unnamed_joints = False
-
-        # Rolling observation history for obs_horizon (e.g., T_o = 2)
-        self._obs_img_hist: deque[torch.Tensor] = deque(maxlen=self.cfg.obs_horizon)
-        self._obs_prop_hist: deque[torch.Tensor] = deque(maxlen=self.cfg.obs_horizon)
 
         # QoS profiles
         reliability = (
@@ -1364,7 +1625,7 @@ class HumanPosePolicyNode(Node):
             reliability=reliability,
             durability=DurabilityPolicy.VOLATILE,
             history=HistoryPolicy.KEEP_LAST,
-            depth=2,
+            depth=10,
         )
         joint_qos = QoSProfile(
             reliability=reliability,
@@ -1537,6 +1798,7 @@ class HumanPosePolicyNode(Node):
             f"{'+gripper' if self.include_gripper_proprio else ''}({self.cfg.proprio_dim}D) | "
             f"cam0={self.cam0_topic} ({'CompressedImage' if cam0_compressed else 'Image'}) | "
             f"cam1={self.cam1_topic} ({'CompressedImage' if cam1_compressed else 'Image'}) | "
+            f"cam_fifo={self.cam_fifo_size} obs_step={self.obs_step_ms:.1f}ms ts_ref={self.timestamp_match_mode} | "
             f"joint={self.joint_state_topic} (fifo={self.joint_fifo_size}) | "
             f"gripper_in={'OFF' if not self.include_gripper_proprio else f'{self.gripper_state_topic} (fifo={self.gripper_fifo_size}, default={self.default_gripper_distance})'} | "
             f"pub={self.output_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}x{self.num_points}x{self.point_dim}) | "
@@ -1596,56 +1858,68 @@ class HumanPosePolicyNode(Node):
         ts_ns = _stamp_to_ns(msg.header.stamp, now_ns)
         with self._cam_lock:
             self._cam0_seq += 1
-            self._latest_cam0 = CameraFrame(
+            seq = self._cam0_seq
+        self._cam0_fifo.push(
+            CameraFrame(
                 timestamp_ns=ts_ns,
                 is_compressed=True,
-                seq=self._cam0_seq,
+                seq=seq,
                 compressed_bytes=bytes(msg.data),
             )
+        )
 
     def _on_cam1_compressed(self, msg: CompressedImage) -> None:
         now_ns = self.get_clock().now().nanoseconds
         ts_ns = _stamp_to_ns(msg.header.stamp, now_ns)
         with self._cam_lock:
             self._cam1_seq += 1
-            self._latest_cam1 = CameraFrame(
+            seq = self._cam1_seq
+        self._cam1_fifo.push(
+            CameraFrame(
                 timestamp_ns=ts_ns,
                 is_compressed=True,
-                seq=self._cam1_seq,
+                seq=seq,
                 compressed_bytes=bytes(msg.data),
             )
+        )
 
     def _on_cam0_raw(self, msg: Image) -> None:
         now_ns = self.get_clock().now().nanoseconds
         ts_ns = _stamp_to_ns(msg.header.stamp, now_ns)
         with self._cam_lock:
             self._cam0_seq += 1
-            self._latest_cam0 = CameraFrame(
+            seq = self._cam0_seq
+        self._cam0_fifo.push(
+            CameraFrame(
                 timestamp_ns=ts_ns,
                 is_compressed=False,
-                seq=self._cam0_seq,
+                seq=seq,
                 raw_bytes=bytes(msg.data),
                 height=int(msg.height),
                 width=int(msg.width),
                 encoding=str(msg.encoding),
                 step=int(msg.step),
             )
+        )
 
     def _on_cam1_raw(self, msg: Image) -> None:
         now_ns = self.get_clock().now().nanoseconds
         ts_ns = _stamp_to_ns(msg.header.stamp, now_ns)
         with self._cam_lock:
             self._cam1_seq += 1
-            self._latest_cam1 = CameraFrame(
+            seq = self._cam1_seq
+        self._cam1_fifo.push(
+            CameraFrame(
                 timestamp_ns=ts_ns,
                 is_compressed=False,
-                seq=self._cam1_seq,
+                seq=seq,
                 raw_bytes=bytes(msg.data),
                 height=int(msg.height),
                 width=int(msg.width),
                 encoding=str(msg.encoding),
                 step=int(msg.step),
             )
+        )
 
     def _parse_joint_state(self, msg: JointState) -> np.ndarray | None:
         n_joints = len(self.joint_names)
@@ -1935,13 +2209,7 @@ class HumanPosePolicyNode(Node):
     # Self-Contained Inference Loop
     # ------------------------------------------------------------------
     def _select_target_timestamp(self, ts0_ns: int, ts1_ns: int) -> int:
-        if self.timestamp_match_mode == "midpoint":
-            return (ts0_ns + ts1_ns) // 2
-        if self.timestamp_match_mode == "cam0":
-            return ts0_ns
-        if self.timestamp_match_mode == "cam1":
-            return ts1_ns
-        return max(ts0_ns, ts1_ns)
+        return _select_reference_timestamp(self.timestamp_match_mode, ts0_ns, ts1_ns)
 
     @torch.no_grad()
     def _run_model_forward(
@@ -2086,27 +2354,24 @@ class HumanPosePolicyNode(Node):
         infer_ms_accum = 0.0
         match_ms_accum = 0.0
         cam_skew_ms_accum = 0.0
+        hist_span_ms_accum = 0.0
 
         while not self._stop_event.is_set() and rclpy.ok():
             loop_t0 = time.perf_counter()
 
-            # 1. Take latest camera frames atomically
-            with self._cam_lock:
-                cam0 = self._latest_cam0
-                cam1 = self._latest_cam1
-
-            need_gripper_wait = (
-                self.include_gripper_proprio
-                and self._gripper_fifo is not None
-                and len(self._gripper_fifo) == 0
-                and self.default_gripper_distance < 0.0
+            # 1. Sample timestamp-synchronized observation window across all FIFOs
+            window = _sample_synchronized_window(
+                self._cam0_fifo,
+                self._cam1_fifo,
+                self._joint_fifo,
+                self._gripper_fifo,
+                obs_horizon=self.cfg.obs_horizon,
+                obs_step_ms=self.obs_step_ms,
+                timestamp_match_mode=self.timestamp_match_mode,
+                include_gripper_proprio=self.include_gripper_proprio,
+                default_gripper_distance=self.default_gripper_distance,
             )
-            if (
-                cam0 is None
-                or cam1 is None
-                or len(self._joint_fifo) == 0
-                or need_gripper_wait
-            ):
+            if window is None:
                 now = time.perf_counter()
                 if now - last_wait_log >= 2.0:
                     last_wait_log = now
@@ -2116,42 +2381,17 @@ class HumanPosePolicyNode(Node):
                         else ""
                     )
                     self.get_logger().info(
-                        f"Waiting for inputs: cam0={'OK' if cam0 else 'waiting'}, "
-                        f"cam1={'OK' if cam1 else 'waiting'}, "
+                        f"Waiting for inputs: "
+                        f"cam0_fifo={len(self._cam0_fifo)}/{self._cam0_fifo.maxlen}, "
+                        f"cam1_fifo={len(self._cam1_fifo)}/{self._cam1_fifo.maxlen}, "
                         f"joint_fifo={len(self._joint_fifo)}/{self._joint_fifo.maxlen}{grip_status}"
                     )
                 self._stop_event.wait(0.02)
                 continue
 
-            # 2. Match best robot joint state (and optional gripper state) by timestamp from bounded FIFO
-            target_ts_ns = self._select_target_timestamp(
-                cam0.timestamp_ns, cam1.timestamp_ns
-            )
-            matched = self._joint_fifo.find_closest(target_ts_ns)
-            if matched is None:
-                self._stop_event.wait(0.01)
-                continue
-            joint_entry, match_diff_ns, fifo_len = matched
-            match_diff_ms = match_diff_ns / 1e6
-            cam_skew_ms = abs(cam0.timestamp_ns - cam1.timestamp_ns) / 1e6
-
-            proprio_vec = joint_entry.proprio.copy()
-            if self.include_gripper_proprio:
-                matched_grip = (
-                    self._gripper_fifo.find_closest(target_ts_ns)
-                    if self._gripper_fifo is not None
-                    else None
-                )
-                if matched_grip is not None:
-                    grip_val = matched_grip[0].distance
-                elif self.default_gripper_distance >= 0.0:
-                    grip_val = self.default_gripper_distance
-                else:
-                    self._stop_event.wait(0.01)
-                    continue
-                proprio_vec = np.concatenate(
-                    [proprio_vec, np.array([grip_val], dtype=np.float32)], axis=0
-                )
+            match_diff_ms = window.max_joint_diff_ms
+            cam_skew_ms = window.max_cam_skew_ms
+            fifo_len = window.joint_fifo_len
 
             if (
                 self.max_joint_time_diff_ms > 0
@@ -2162,25 +2402,29 @@ class HumanPosePolicyNode(Node):
                     last_stale_warn = now
                     self.get_logger().warning(
                         f"Timestamp match gap {match_diff_ms:.1f} ms exceeds threshold "
-                        f"{self.max_joint_time_diff_ms:.1f} ms (cam skew={cam_skew_ms:.1f} ms, fifo={fifo_len})"
+                        f"{self.max_joint_time_diff_ms:.1f} ms (cam skew={cam_skew_ms:.1f} ms, "
+                        f"hist_span={window.hist_span_ms:.1f} ms, fifo={fifo_len})"
                     )
 
             try:
-                # 3. Decode, resize, and serialize camera frames + matched robot state
-                img0 = _decode_and_resize_frame(cam0, self.cfg.img_size)
-                img1 = _decode_and_resize_frame(cam1, self.cfg.img_size)
-                cam_pair = torch.stack([img0, img1], dim=0)  # (2, 3, H, W)
-                prop_t = torch.from_numpy(proprio_vec)  # (proprio_dim,)
-
-                # Maintain rolling obs_horizon window (pad first steps by clamping earliest obs)
-                self._obs_img_hist.append(cam_pair)
-                self._obs_prop_hist.append(prop_t)
-
-                img_seq = list(self._obs_img_hist)
-                prop_seq = list(self._obs_prop_hist)
-                while len(img_seq) < self.cfg.obs_horizon:
-                    img_seq.insert(0, img_seq[0])
-                    prop_seq.insert(0, prop_seq[0])
+                # 2. Decode (with LRU reuse cache), resize, and serialize synced window (oldest -> newest)
+                img_seq = [
+                    torch.stack(
+                        [
+                            self._decoded_cam_cache.get_or_decode(
+                                0, c0_frame, self.cfg.img_size
+                            ),
+                            self._decoded_cam_cache.get_or_decode(
+                                1, c1_frame, self.cfg.img_size
+                            ),
+                        ],
+                        dim=0,
+                    )
+                    for c0_frame, c1_frame in zip(
+                        window.cam0_frames, window.cam1_frames
+                    )
+                ]
+                prop_seq = [torch.from_numpy(p) for p in window.proprios]
 
                 images_in = (
                     torch.stack(img_seq, dim=0)
@@ -2193,7 +2437,7 @@ class HumanPosePolicyNode(Node):
                     .to(self.device, non_blocking=True)
                 )
 
-                # 4. Run model inference (+ optional VAE decode -> Cartesian trajectory & gripper)
+                # 3. Run model inference (+ optional VAE decode -> Cartesian trajectory & gripper)
                 infer_t0 = time.perf_counter()
                 traj_xyz, gripper_traj = self._run_model_forward(
                     images_in, proprio_in
@@ -2202,7 +2446,7 @@ class HumanPosePolicyNode(Node):
                     torch.cuda.synchronize(self.device)
                 infer_ms = (time.perf_counter() - infer_t0) * 1000.0
 
-                # 5. Publish Cartesian + gripper trajectories and queue for step-by-step publishing
+                # 4. Publish Cartesian + gripper trajectories and queue for step-by-step publishing
                 if self._stop_event.is_set() or not rclpy.ok():
                     break
                 self._publish_trajectory(traj_xyz)
@@ -2227,6 +2471,7 @@ class HumanPosePolicyNode(Node):
                 infer_ms_accum += infer_ms
                 match_ms_accum += match_diff_ms
                 cam_skew_ms_accum += cam_skew_ms
+                hist_span_ms_accum += window.hist_span_ms
 
                 now = time.perf_counter()
                 if (
@@ -2242,6 +2487,8 @@ class HumanPosePolicyNode(Node):
                         f"Inference: {hz:.1f} Hz | avg_infer={infer_ms_accum / iters_since_log:.1f} ms | "
                         f"avg_joint_dt={match_ms_accum / iters_since_log:.2f} ms | "
                         f"avg_cam_skew={cam_skew_ms_accum / iters_since_log:.2f} ms | "
+                        f"avg_hist_span={hist_span_ms_accum / iters_since_log:.1f} ms | "
+                        f"cam_fifo={window.cam0_fifo_len}/{window.cam1_fifo_len} | "
                         f"fifo={fifo_len}/{self._joint_fifo.maxlen} | "
                         f"track={self.arm_tether_tracking_mode} k*={k_star} idx={target_idx} "
                         f"eef_tf={'ok' if used_eef_tf else 'fallback'}"
@@ -2251,6 +2498,7 @@ class HumanPosePolicyNode(Node):
                     infer_ms_accum = 0.0
                     match_ms_accum = 0.0
                     cam_skew_ms_accum = 0.0
+                    hist_span_ms_accum = 0.0
 
             except Exception as exc:  # noqa: BLE001
                 if self._stop_event.is_set() or not rclpy.ok():
@@ -2346,6 +2594,18 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
         choices=["auto", "pos", "pos_vel", "pos_vel_eff"],
         default="auto",
     )
+    parser.add_argument(
+        "--cam-fifo-size",
+        type=int,
+        default=DEFAULT_CAM_FIFO_SIZE,
+        help="Bounded FIFO size per camera stream for timestamp-indexed historical lookup.",
+    )
+    parser.add_argument(
+        "--obs-step-ms",
+        type=float,
+        default=DEFAULT_OBS_STEP_MS,
+        help="Target spacing in milliseconds between observation history frames (50.0 ms = 20 Hz training rate).",
+    )
     parser.add_argument("--joint-fifo-size", type=int, default=500)
     parser.add_argument("--gripper-fifo-size", type=int, default=500)
     parser.add_argument(
@@ -2370,8 +2630,9 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--timestamp-match-mode",
-        choices=["midpoint", "cam0", "cam1", "latest"],
-        default="midpoint",
+        choices=["cam0", "cam1", "midpoint", "latest"],
+        default=DEFAULT_TIMESTAMP_MATCH_MODE,
+        help="Reference camera/timestamp source for indexing all sensor FIFOs (default: cam0).",
     )
     parser.add_argument("--max-joint-time-diff-ms", type=float, default=100.0)
     parser.add_argument(
@@ -2571,6 +2832,8 @@ def main(argv: list[str] | None = None) -> None:
         "output_msg_type": args.output_msg_type,
         "joint_names": [s.strip() for s in args.joint_names.split(",") if s.strip()],
         "proprio_mode": args.proprio_mode,
+        "cam_fifo_size": args.cam_fifo_size,
+        "obs_step_ms": args.obs_step_ms,
         "joint_fifo_size": args.joint_fifo_size,
         "gripper_fifo_size": args.gripper_fifo_size,
         "default_gripper_distance": args.default_gripper_distance,

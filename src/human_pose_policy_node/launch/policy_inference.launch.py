@@ -63,6 +63,8 @@ def _launch_setup(context, *args, **kwargs):
                     "gripper_command_topic": cfg("gripper_command_topic"),
                     "output_msg_type": cfg("output_msg_type"),
                     "proprio_mode": cfg("proprio_mode"),
+                    "cam_fifo_size": int(cfg("cam_fifo_size")),
+                    "obs_step_ms": float(cfg("obs_step_ms")),
                     "joint_fifo_size": int(cfg("joint_fifo_size")),
                     "gripper_fifo_size": int(cfg("gripper_fifo_size")),
                     "default_gripper_distance": float(cfg("default_gripper_distance")),
@@ -259,6 +261,16 @@ def generate_launch_description():
                 description="Proprioception mode: auto|pos|pos_vel|pos_vel_eff.",
             ),
             DeclareLaunchArgument(
+                "cam_fifo_size",
+                default_value="60",
+                description="Bounded FIFO size per camera stream for timestamp-indexed historical lookup.",
+            ),
+            DeclareLaunchArgument(
+                "obs_step_ms",
+                default_value="50.0",
+                description="Target spacing in ms between observation history frames (50.0 ms = 20 Hz training rate).",
+            ),
+            DeclareLaunchArgument(
                 "joint_fifo_size",
                 default_value="500",
                 description="Bounded FIFO size for timestamp-matching joint states.",
@@ -295,8 +307,8 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "timestamp_match_mode",
-                default_value="midpoint",
-                description="Camera timestamp reference: midpoint|cam0|cam1|latest.",
+                default_value="cam0",
+                description="Reference camera/timestamp source for indexing all FIFOs: cam0|cam1|midpoint|latest.",
             ),
             DeclareLaunchArgument(
                 "max_joint_time_diff_ms",

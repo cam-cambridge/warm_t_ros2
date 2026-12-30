@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import torch
@@ -20,6 +20,7 @@ from visualization_msgs.msg import Marker
 from human_pose_policy_node.diffusion_policy import DiffusionPolicyConfig
 from human_pose_policy_node.policy_inference_node import (
     CameraFrame,
+    CameraFrameFIFO,
     GripperStateFIFO,
     HumanPosePolicyNode,
     JointStateFIFO,
@@ -30,12 +31,14 @@ from human_pose_policy_node.policy_inference_node import (
     _build_robot_tether_marker_array,
     _compute_eef_tether_points,
     _decode_and_resize_frame,
+    _DecodedFrameCache,
     _extract_traj_eef_positions,
     _infer_is_compressed,
     _parse_float_vec3,
     _parse_string_list,
     _qualify_frame,
     _resolve_vae_decoder_path,
+    _sample_synchronized_window,
     _sample_tether_points_along_chain,
     _select_proprio_mode,
     parse_cli_args,
@@ -744,6 +747,251 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
         pub_msg2 = node._arm_tether_pub.publish.call_args[0][0]
         expected = 0.5 * traj[7] + 0.5 * traj2[3]
         np.testing.assert_allclose(np.asarray(pub_msg2.data), expected.reshape(-1))
+
+    def test_camera_frame_fifo_and_decoded_cache(self) -> None:
+        # 1. CameraFrameFIFO empty, bounded eviction, latest(), find_closest()
+        fifo = CameraFrameFIFO(maxlen=4)
+        self.assertIsNone(fifo.latest())
+        self.assertIsNone(fifo.find_closest(50_000_000))
+
+        for i in range(6):
+            fifo.push(
+                CameraFrame(
+                    timestamp_ns=(i + 1) * 10_000_000,
+                    is_compressed=True,
+                    seq=i + 1,
+                    compressed_bytes=b"",
+                )
+            )
+        self.assertEqual(len(fifo), 4)
+        latest = fifo.latest()
+        assert latest is not None
+        self.assertEqual(latest.seq, 6)
+        self.assertEqual(latest.timestamp_ns, 60_000_000)
+
+        res = fifo.find_closest(38_000_000)
+        assert res is not None
+        frame, diff_ns, fifo_len = res
+        self.assertEqual(fifo_len, 4)
+        self.assertEqual(frame.seq, 4)
+        self.assertEqual(frame.timestamp_ns, 40_000_000)
+        self.assertEqual(diff_ns, 2_000_000)
+
+        # 2. _DecodedFrameCache hits without re-decoding and evicts LRU
+        cache = _DecodedFrameCache(maxlen=2)
+        f1 = CameraFrame(timestamp_ns=1, is_compressed=True, seq=1)
+        f2 = CameraFrame(timestamp_ns=2, is_compressed=True, seq=2)
+        f3 = CameraFrame(timestamp_ns=3, is_compressed=True, seq=3)
+
+        def _fake_decode(frame: CameraFrame, img_size: int) -> torch.Tensor:
+            return torch.full((3, img_size, img_size), float(frame.seq))
+
+        with patch(
+            "human_pose_policy_node.policy_inference_node._decode_and_resize_frame",
+            side_effect=_fake_decode,
+        ) as mock_dec:
+            t1a = cache.get_or_decode(0, f1, 4)
+            t2 = cache.get_or_decode(0, f2, 4)
+            # Hit on f1 refreshes LRU order so f2 becomes oldest
+            t1b = cache.get_or_decode(0, f1, 4)
+            self.assertEqual(mock_dec.call_count, 2)
+            self.assertIs(t1a, t1b)
+            self.assertAlmostEqual(float(t2[0, 0, 0]), 2.0)
+
+            # Inserting f3 evicts f2, keeping f1 and f3
+            _ = cache.get_or_decode(0, f3, 4)
+            self.assertEqual(mock_dec.call_count, 3)
+            _ = cache.get_or_decode(0, f1, 4)
+            self.assertEqual(mock_dec.call_count, 3)
+            _ = cache.get_or_decode(0, f2, 4)
+            self.assertEqual(mock_dec.call_count, 4)
+
+    def test_sample_synchronized_window_reference_indexing(self) -> None:
+        cam0_fifo = CameraFrameFIFO(maxlen=20)
+        cam1_fifo = CameraFrameFIFO(maxlen=20)
+        joint_fifo = JointStateFIFO(maxlen=50)
+        grip_fifo = GripperStateFIFO(maxlen=50)
+
+        # Missing buffers return None
+        self.assertIsNone(
+            _sample_synchronized_window(
+                cam0_fifo,
+                cam1_fifo,
+                joint_fifo,
+                grip_fifo,
+                obs_horizon=2,
+                obs_step_ms=50.0,
+                timestamp_match_mode="cam0",
+                include_gripper_proprio=True,
+                default_gripper_distance=-1.0,
+            )
+        )
+
+        # Populate cam0 at [900, 934, 968, 1000] ms (30 Hz-ish; closest to 950 ms is 934 ms, NOT 950 ms)
+        for seq, ts_ms in enumerate([900, 934, 968, 1000], start=1):
+            cam0_fifo.push(
+                CameraFrame(timestamp_ns=ts_ms * 1_000_000, is_compressed=True, seq=seq)
+            )
+        # Populate cam1 with frames at [935, 955, 999] ms:
+        # 934 ms matches 935 ms (skew 1 ms), whereas naive 950 ms would wrongly pick 955 ms!
+        for seq, ts_ms in enumerate([935, 955, 999], start=1):
+            cam1_fifo.push(
+                CameraFrame(timestamp_ns=ts_ms * 1_000_000, is_compressed=True, seq=seq)
+            )
+        # Joint and gripper states around 934 ms, 950 ms, and 1000 ms
+        for ts_ms, val in [(934, 1.0), (950, 2.0), (1000, 3.0)]:
+            joint_fifo.push(
+                timestamp_ns=ts_ms * 1_000_000,
+                proprio=np.full(7, val, dtype=np.float32),
+            )
+            grip_fifo.push(timestamp_ns=ts_ms * 1_000_000, distance=val * 0.01)
+
+        # 1. cam0 mode indexes both cam1 and joint/gripper off actual cam0 frame ts (934 ms and 1000 ms)
+        win = _sample_synchronized_window(
+            cam0_fifo,
+            cam1_fifo,
+            joint_fifo,
+            grip_fifo,
+            obs_horizon=2,
+            obs_step_ms=50.0,
+            timestamp_match_mode="cam0",
+            include_gripper_proprio=True,
+            default_gripper_distance=-1.0,
+        )
+        assert win is not None
+        self.assertEqual(win.ref_timestamp_ns, 1000_000_000)
+        self.assertEqual(win.index_timestamps_ns, [934_000_000, 1000_000_000])
+        self.assertEqual([f.seq for f in win.cam0_frames], [2, 4])
+        self.assertEqual([f.seq for f in win.cam1_frames], [1, 3])
+        self.assertAlmostEqual(float(win.proprios[0][0]), 1.0)
+        self.assertAlmostEqual(float(win.proprios[0][-1]), 0.01)
+        self.assertAlmostEqual(float(win.proprios[1][0]), 3.0)
+        self.assertAlmostEqual(float(win.proprios[1][-1]), 0.03)
+        self.assertAlmostEqual(win.hist_span_ms, 66.0, places=6)
+        self.assertAlmostEqual(win.max_joint_diff_ms, 0.0, places=6)
+        self.assertAlmostEqual(win.max_cam_skew_ms, 1.0, places=6)
+
+        # Repeated sampling without new camera ticks still returns the exact same 66 ms window
+        win_repeat = _sample_synchronized_window(
+            cam0_fifo,
+            cam1_fifo,
+            joint_fifo,
+            grip_fifo,
+            obs_horizon=2,
+            obs_step_ms=50.0,
+            timestamp_match_mode="cam0",
+            include_gripper_proprio=True,
+            default_gripper_distance=-1.0,
+        )
+        assert win_repeat is not None
+        self.assertEqual(win_repeat.index_timestamps_ns, win.index_timestamps_ns)
+        self.assertEqual([f.seq for f in win_repeat.cam0_frames], [2, 4])
+
+        # 2. cam1 mode anchors off cam1 timestamps (latest 999 ms; desired 949 ms -> 955 ms)
+        win_c1 = _sample_synchronized_window(
+            cam0_fifo,
+            cam1_fifo,
+            joint_fifo,
+            grip_fifo,
+            obs_horizon=2,
+            obs_step_ms=50.0,
+            timestamp_match_mode="cam1",
+            include_gripper_proprio=True,
+            default_gripper_distance=-1.0,
+        )
+        assert win_c1 is not None
+        self.assertEqual(win_c1.index_timestamps_ns, [955_000_000, 999_000_000])
+        self.assertEqual([f.seq for f in win_c1.cam1_frames], [2, 3])
+        self.assertEqual([f.seq for f in win_c1.cam0_frames], [3, 4])  # 968, 1000
+        self.assertAlmostEqual(float(win_c1.proprios[0][0]), 2.0)  # closest to 955 ms
+
+        # 3. midpoint and latest modes
+        win_mid = _sample_synchronized_window(
+            cam0_fifo,
+            cam1_fifo,
+            joint_fifo,
+            grip_fifo,
+            obs_horizon=2,
+            obs_step_ms=50.0,
+            timestamp_match_mode="midpoint",
+            include_gripper_proprio=False,
+            default_gripper_distance=-1.0,
+        )
+        assert win_mid is not None
+        self.assertEqual(win_mid.ref_timestamp_ns, 999_500_000)
+        self.assertEqual(win_mid.proprios[0].shape, (7,))
+
+        win_lat = _sample_synchronized_window(
+            cam0_fifo,
+            cam1_fifo,
+            joint_fifo,
+            grip_fifo,
+            obs_horizon=2,
+            obs_step_ms=50.0,
+            timestamp_match_mode="latest",
+            include_gripper_proprio=False,
+            default_gripper_distance=-1.0,
+        )
+        assert win_lat is not None
+        self.assertEqual(win_lat.ref_timestamp_ns, 1000_000_000)
+
+        # 4. Startup clamping (single frame in each FIFO) + default_gripper_distance fallback
+        c0_one = CameraFrameFIFO(maxlen=5)
+        c1_one = CameraFrameFIFO(maxlen=5)
+        j_one = JointStateFIFO(maxlen=5)
+        g_empty = GripperStateFIFO(maxlen=5)
+        c0_one.push(CameraFrame(timestamp_ns=500_000_000, is_compressed=True, seq=1))
+        c1_one.push(CameraFrame(timestamp_ns=502_000_000, is_compressed=True, seq=1))
+        j_one.push(timestamp_ns=501_000_000, proprio=np.ones(7, dtype=np.float32))
+
+        self.assertIsNone(
+            _sample_synchronized_window(
+                c0_one,
+                c1_one,
+                j_one,
+                g_empty,
+                obs_horizon=2,
+                obs_step_ms=50.0,
+                timestamp_match_mode="cam0",
+                include_gripper_proprio=True,
+                default_gripper_distance=-1.0,
+            )
+        )
+        win_one = _sample_synchronized_window(
+            c0_one,
+            c1_one,
+            j_one,
+            g_empty,
+            obs_horizon=2,
+            obs_step_ms=50.0,
+            timestamp_match_mode="cam0",
+            include_gripper_proprio=True,
+            default_gripper_distance=0.05,
+        )
+        assert win_one is not None
+        self.assertEqual([f.seq for f in win_one.cam0_frames], [1, 1])
+        self.assertAlmostEqual(win_one.hist_span_ms, 0.0, places=6)
+        self.assertAlmostEqual(float(win_one.proprios[0][-1]), 0.05, places=6)
+
+    def test_obs_sync_cli_defaults_and_overrides(self) -> None:
+        args_default = parse_cli_args([])
+        self.assertEqual(args_default.timestamp_match_mode, "cam0")
+        self.assertEqual(args_default.cam_fifo_size, 60)
+        self.assertAlmostEqual(args_default.obs_step_ms, 50.0)
+
+        args_custom = parse_cli_args(
+            [
+                "--timestamp-match-mode",
+                "cam1",
+                "--cam-fifo-size",
+                "120",
+                "--obs-step-ms",
+                "66.7",
+            ]
+        )
+        self.assertEqual(args_custom.timestamp_match_mode, "cam1")
+        self.assertEqual(args_custom.cam_fifo_size, 120)
+        self.assertAlmostEqual(args_custom.obs_step_ms, 66.7)
 
 
 if __name__ == "__main__":
