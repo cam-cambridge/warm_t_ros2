@@ -129,6 +129,34 @@ class TestSafetyAndHelpers(unittest.TestCase):
         self.assertFalse(no_ctx.ok)
         self.assertEqual(no_ctx.reason, "no_scene_context")
 
+        # Slow-but-valid context (300 ms old < 500 ms) with live cameras (40 ms old) passes
+        slow_ctx_ok = check_watchdog(
+            now,
+            joint_recv_ns=now - 10_000_000,
+            has_context=True,
+            cam0_recv_ns=now - 40_000_000,
+            cam1_recv_ns=now - 45_000_000,
+            context_recv_ns=now - 300_000_000,
+            max_cam_age_ms=250.0,
+            max_context_age_ms=500.0,
+        )
+        self.assertTrue(slow_ctx_ok.ok)
+        self.assertAlmostEqual(slow_ctx_ok.context_age_ms, 300.0, places=3)
+
+        # Hung vision thread (> 500 ms) still trips watchdog even when cameras are alive
+        stale_ctx = check_watchdog(
+            now,
+            joint_recv_ns=now - 10_000_000,
+            has_context=True,
+            cam0_recv_ns=now - 40_000_000,
+            cam1_recv_ns=now - 40_000_000,
+            context_recv_ns=now - 550_000_000,
+            max_cam_age_ms=250.0,
+            max_context_age_ms=500.0,
+        )
+        self.assertFalse(stale_ctx.ok)
+        self.assertIn("stale_context", stale_ctx.reason)
+
     def test_scene_context_slot_and_fifo_lag(self) -> None:
         slot = SceneContextSlot()
         self.assertIsNone(slot.get())

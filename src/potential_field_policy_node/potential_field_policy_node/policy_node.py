@@ -163,7 +163,10 @@ def _decode_and_resize_frame(frame: CameraFrame, img_size: int) -> torch.Tensor:
     """Decode ROS camera frame to float32 RGB tensor `(3, H, W)` in `[0, 1]`."""
     if frame.is_compressed:
         assert frame.compressed_bytes is not None
-        pil_img = PILImage.open(io.BytesIO(frame.compressed_bytes)).convert("RGB")
+        pil_img = PILImage.open(io.BytesIO(frame.compressed_bytes))
+        # Hint libjpeg to downsample during IDCT decode (~2.8x faster on 1280x720).
+        pil_img.draft("RGB", (img_size, img_size))
+        pil_img = pil_img.convert("RGB")
     else:
         assert frame.raw_bytes is not None
         h, w = frame.height, frame.width
@@ -352,6 +355,7 @@ class PotentialFieldPolicyNode(Node):
         self.declare_parameter("max_torque_rate_nm_per_s", float(cli_defaults["max_torque_rate_nm_per_s"]))
         self.declare_parameter("max_joint_age_ms", float(cli_defaults["max_joint_age_ms"]))
         self.declare_parameter("max_cam_age_ms", float(cli_defaults["max_cam_age_ms"]))
+        self.declare_parameter("max_context_age_ms", float(cli_defaults["max_context_age_ms"]))
         self.declare_parameter("publish_zero_when_gated", bool(cli_defaults["publish_zero_when_gated"]))
         self.declare_parameter("publish_force_vis", bool(cli_defaults["publish_force_vis"]))
         self.declare_parameter("publish_gripper_command", bool(cli_defaults["publish_gripper_command"]))
@@ -410,6 +414,7 @@ class PotentialFieldPolicyNode(Node):
         self.include_joint_limits = bool(self.get_parameter("include_joint_limits").value)
         self.max_joint_age_ms = float(self.get_parameter("max_joint_age_ms").value)
         self.max_cam_age_ms = float(self.get_parameter("max_cam_age_ms").value)
+        self.max_context_age_ms = float(self.get_parameter("max_context_age_ms").value)
         self.publish_zero_when_gated = bool(self.get_parameter("publish_zero_when_gated").value)
         self.publish_force_vis = bool(self.get_parameter("publish_force_vis").value)
         self.publish_gripper_command = bool(self.get_parameter("publish_gripper_command").value)
@@ -806,8 +811,11 @@ class PotentialFieldPolicyNode(Node):
         period_s = (1.0 / self.vision_hz) if self.vision_hz > 0.0 else 0.0
         last_stat_log = time.monotonic()
         last_wait_log = 0.0
+        last_seqs: tuple[int, int] | None = None
         iters = 0
         vis_ms_accum = 0.0
+        dec_ms_accum = 0.0
+        enc_ms_accum = 0.0
 
         while not self._stop_event.is_set() and rclpy.ok():
             t0 = time.monotonic()
@@ -827,7 +835,13 @@ class PotentialFieldPolicyNode(Node):
                 time.sleep(0.02)
                 continue
 
+            cur_seqs = (cam0.seq, cam1.seq)
+            if cur_seqs == last_seqs:
+                time.sleep(0.002)
+                continue
+
             try:
+                t_dec0 = time.monotonic()
                 if self.cfg.vis_history_steps == 2:
                     c0_prev = self._pick_hist_frame(c0_hist, cam0)
                     c1_prev = self._pick_hist_frame(c1_hist, cam1)
@@ -858,7 +872,9 @@ class PotentialFieldPolicyNode(Node):
                         ],
                         dim=0,
                     ).unsqueeze(0).unsqueeze(0)  # (1, 1, 2, 3, H, W)
+                dec_ms = (time.monotonic() - t_dec0) * 1000.0
 
+                t_enc0 = time.monotonic()
                 t_imgs = t_imgs.to(self.device, non_blocking=True)
 
                 grip_t: torch.Tensor | None = None
@@ -912,7 +928,9 @@ class PotentialFieldPolicyNode(Node):
                         external_torques=ext_t,
                         contact_features=cf_t,
                     )
+                enc_ms = (time.monotonic() - t_enc0) * 1000.0
 
+                last_seqs = cur_seqs
                 self._context_seq += 1
                 self._context_slot.set(
                     SceneContextSnapshot(
@@ -922,18 +940,25 @@ class PotentialFieldPolicyNode(Node):
                         cam0_stamp_ns=cam0.stamp_ns,
                         cam1_stamp_ns=cam1.stamp_ns,
                         seq=self._context_seq,
+                        update_ns=time.monotonic_ns(),
                     )
                 )
 
                 dt_ms = (time.monotonic() - t0) * 1000.0
                 vis_ms_accum += dt_ms
+                dec_ms_accum += dec_ms
+                enc_ms_accum += enc_ms
                 iters += 1
                 if t0 - last_stat_log >= self.log_interval_sec and iters > 0:
                     self.get_logger().info(
                         f"[vision] {iters / max(1e-6, t0 - last_stat_log):.1f} Hz | "
-                        f"avg={vis_ms_accum / iters:.2f} ms | ctx_seq={self._context_seq}"
+                        f"avg={vis_ms_accum / iters:.2f} ms "
+                        f"(decode={dec_ms_accum / iters:.2f}ms, enc={enc_ms_accum / iters:.2f}ms) | "
+                        f"ctx_seq={self._context_seq}"
                     )
                     vis_ms_accum = 0.0
+                    dec_ms_accum = 0.0
+                    enc_ms_accum = 0.0
                     iters = 0
                     last_stat_log = t0
             except Exception as exc:
@@ -974,15 +999,29 @@ class PotentialFieldPolicyNode(Node):
                 dq_np = None if self._latest_dq is None else self._latest_dq.copy()
                 joint_recv_ns = self._joint_recv_ns
 
+            with self._cam_lock:
+                live_cam0_ns = (
+                    self._latest_cam0.recv_monotonic_ns if self._latest_cam0 is not None else None
+                )
+                live_cam1_ns = (
+                    self._latest_cam1.recv_monotonic_ns if self._latest_cam1 is not None else None
+                )
+
             ctx_snap = self._context_slot.get()
             wd = check_watchdog(
                 now_ns,
                 joint_recv_ns=joint_recv_ns,
                 has_context=(ctx_snap is not None),
-                cam0_recv_ns=(ctx_snap.cam0_recv_ns if ctx_snap is not None else None),
-                cam1_recv_ns=(ctx_snap.cam1_recv_ns if ctx_snap is not None else None),
+                cam0_recv_ns=live_cam0_ns,
+                cam1_recv_ns=live_cam1_ns,
+                context_recv_ns=(
+                    (ctx_snap.update_ns or ctx_snap.cam0_recv_ns)
+                    if ctx_snap is not None
+                    else None
+                ),
                 max_joint_age_ms=self.max_joint_age_ms,
                 max_cam_age_ms=self.max_cam_age_ms,
+                max_context_age_ms=self.max_context_age_ms,
             )
 
             with self._teleop_gate_lock:
@@ -1055,7 +1094,8 @@ class PotentialFieldPolicyNode(Node):
                     self.get_logger().info(
                         f"[control] {iters / max(1e-6, t0 - last_stat_s):.1f} Hz | "
                         f"avg={ctrl_ms_accum / iters:.3f} ms | gate={'OPEN' if gate_open else 'CLOSED'} | "
-                        f"j_age={wd.joint_age_ms:.1f}ms cam_age={wd.cam_age_ms:.1f}ms | "
+                        f"j_age={wd.joint_age_ms:.1f}ms cam_age={wd.cam_age_ms:.1f}ms "
+                        f"ctx_age={wd.context_age_ms:.1f}ms | "
                         f"|f_max|={float(np.linalg.norm(f_np, axis=-1).max()):.2f}N "
                         f"|tau_max|={float(np.abs(tau_raw_np).max()):.2f}Nm"
                     )
@@ -1123,6 +1163,7 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--max-torque-rate-nm-per-s", type=float, default=100.0)
     p.add_argument("--max-joint-age-ms", type=float, default=50.0)
     p.add_argument("--max-cam-age-ms", type=float, default=250.0)
+    p.add_argument("--max-context-age-ms", type=float, default=500.0)
     p.add_argument("--no-zero-when-gated", action="store_true")
     p.add_argument("--disable-force-vis", action="store_true")
     p.add_argument("--disable-gripper-command", action="store_true")
@@ -1170,6 +1211,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "max_torque_rate_nm_per_s": args.max_torque_rate_nm_per_s,
         "max_joint_age_ms": args.max_joint_age_ms,
         "max_cam_age_ms": args.max_cam_age_ms,
+        "max_context_age_ms": args.max_context_age_ms,
         "publish_zero_when_gated": not args.no_zero_when_gated,
         "publish_force_vis": not args.disable_force_vis,
         "publish_gripper_command": not args.disable_gripper_command,

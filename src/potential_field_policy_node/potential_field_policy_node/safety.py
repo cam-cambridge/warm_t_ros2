@@ -53,6 +53,7 @@ class WatchdogStatus:
     cam_age_ms: float
     cam0_age_ms: float
     cam1_age_ms: float
+    context_age_ms: float = float("inf")
 
 
 def check_watchdog(
@@ -62,10 +63,16 @@ def check_watchdog(
     has_context: bool,
     cam0_recv_ns: int | None,
     cam1_recv_ns: int | None,
+    context_recv_ns: int | None = None,
     max_joint_age_ms: float = 50.0,
     max_cam_age_ms: float = 250.0,
+    max_context_age_ms: float = 500.0,
 ) -> WatchdogStatus:
-    """Evaluate strict staleness-to-zero watchdog against monotonic receive timestamps."""
+    """Evaluate strict staleness-to-zero watchdog against monotonic receive timestamps.
+
+    Live camera receive timestamps (`cam0_recv_ns`, `cam1_recv_ns`) detect dead/stalled
+    cameras, while `context_recv_ns` independently detects a slow/hung vision thread.
+    """
 
     def _age_ms(ts_ns: int | None) -> float:
         if ts_ns is None or ts_ns <= 0:
@@ -76,9 +83,10 @@ def check_watchdog(
     cam0_age = _age_ms(cam0_recv_ns)
     cam1_age = _age_ms(cam1_recv_ns)
     cam_age = max(cam0_age, cam1_age)
+    ctx_age = _age_ms(context_recv_ns) if context_recv_ns is not None else cam_age
 
     if joint_recv_ns is None:
-        return WatchdogStatus(False, "no_joint_state", joint_age, cam_age, cam0_age, cam1_age)
+        return WatchdogStatus(False, "no_joint_state", joint_age, cam_age, cam0_age, cam1_age, ctx_age)
     if joint_age > max_joint_age_ms:
         return WatchdogStatus(
             False,
@@ -87,11 +95,12 @@ def check_watchdog(
             cam_age,
             cam0_age,
             cam1_age,
+            ctx_age,
         )
     if not has_context:
-        return WatchdogStatus(False, "no_scene_context", joint_age, cam_age, cam0_age, cam1_age)
+        return WatchdogStatus(False, "no_scene_context", joint_age, cam_age, cam0_age, cam1_age, ctx_age)
     if cam0_recv_ns is None or cam1_recv_ns is None:
-        return WatchdogStatus(False, "missing_camera_frame", joint_age, cam_age, cam0_age, cam1_age)
+        return WatchdogStatus(False, "missing_camera_frame", joint_age, cam_age, cam0_age, cam1_age, ctx_age)
     if cam0_age > max_cam_age_ms:
         return WatchdogStatus(
             False,
@@ -100,6 +109,7 @@ def check_watchdog(
             cam_age,
             cam0_age,
             cam1_age,
+            ctx_age,
         )
     if cam1_age > max_cam_age_ms:
         return WatchdogStatus(
@@ -109,8 +119,19 @@ def check_watchdog(
             cam_age,
             cam0_age,
             cam1_age,
+            ctx_age,
         )
-    return WatchdogStatus(True, "ok", joint_age, cam_age, cam0_age, cam1_age)
+    if context_recv_ns is not None and ctx_age > max_context_age_ms:
+        return WatchdogStatus(
+            False,
+            f"stale_context({ctx_age:.1f}ms>{max_context_age_ms:.1f}ms)",
+            joint_age,
+            cam_age,
+            cam0_age,
+            cam1_age,
+            ctx_age,
+        )
+    return WatchdogStatus(True, "ok", joint_age, cam_age, cam0_age, cam1_age, ctx_age)
 
 
 class TorqueSafetyFilter:
@@ -172,6 +193,7 @@ class SceneContextSnapshot:
     cam0_stamp_ns: int
     cam1_stamp_ns: int
     seq: int
+    update_ns: int = 0
 
 
 class SceneContextSlot:
