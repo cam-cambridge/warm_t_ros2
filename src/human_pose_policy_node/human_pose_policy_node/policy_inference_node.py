@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import math
 import os
 import signal
 import sys
@@ -81,6 +82,15 @@ DEFAULT_ARM_TETHER_EMA_ALPHA = 0.35
 DEFAULT_ARM_TETHER_PURSUIT_WINDOW = 16
 DEFAULT_ARM_TETHER_MAX_SPEED_MPS = 0.0
 DEFAULT_ARM_TETHER_CHUNK_HZ = 20.0
+DEFAULT_ARM_TETHER_ANTI_STALL_MAX_BOOST = 16
+DEFAULT_ARM_TETHER_ANTI_STALL_VEL_THRESH_MPS = 0.015
+DEFAULT_ARM_TETHER_ANTI_STALL_MOVE_THRESH_MPS = 0.030
+DEFAULT_ARM_TETHER_ANTI_STALL_DELAY_SEC = 0.25
+DEFAULT_ARM_TETHER_ANTI_STALL_RAMP_STEPS_PER_SEC = 12.0
+DEFAULT_ARM_TETHER_ANTI_STALL_DECAY_STEPS_PER_SEC = 20.0
+DEFAULT_ARM_TETHER_ANTI_STALL_INTENT_MIN_M = 0.015
+DEFAULT_ARM_TETHER_ANTI_STALL_VEL_WINDOW_SEC = 0.15
+DEFAULT_ARM_TETHER_ANTI_STALL_REVERSAL_TOL_M = 0.005
 DEFAULT_ROBOT_NAMESPACE = "robot2"
 DEFAULT_ROBOT_SIDE = "right"
 DEFAULT_ROBOT_TETHER_SOURCE_FRAME = "world"
@@ -472,6 +482,205 @@ def _extract_traj_eef_positions(traj_xyz: np.ndarray) -> np.ndarray:
     return traj_xyz[:, 0, :]
 
 
+class AntiStallController:
+    """Layer 1 on-path adaptive lookahead anti-stall controller for pure pursuit.
+
+    Monitors live EEF speed from a short sliding window (net displacement over time
+    to reject high-frequency TF jitter), verifies that the upcoming trajectory segment
+    intends meaningful horizontal (XY) motion, and ramps an extra lookahead offset
+    while stalled (with hysteresis on breakaway). Smoothly decays the boost back to
+    zero once moving, resets immediately when gated off, and guards against walking
+    past a horizontal U-turn/reversal peak.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_boost_steps: int = 0,
+        vel_thresh_mps: float = DEFAULT_ARM_TETHER_ANTI_STALL_VEL_THRESH_MPS,
+        move_thresh_mps: float = DEFAULT_ARM_TETHER_ANTI_STALL_MOVE_THRESH_MPS,
+        delay_sec: float = DEFAULT_ARM_TETHER_ANTI_STALL_DELAY_SEC,
+        ramp_steps_per_sec: float = DEFAULT_ARM_TETHER_ANTI_STALL_RAMP_STEPS_PER_SEC,
+        decay_steps_per_sec: float = DEFAULT_ARM_TETHER_ANTI_STALL_DECAY_STEPS_PER_SEC,
+        intent_min_m: float = DEFAULT_ARM_TETHER_ANTI_STALL_INTENT_MIN_M,
+        vel_window_sec: float = DEFAULT_ARM_TETHER_ANTI_STALL_VEL_WINDOW_SEC,
+        reversal_tol_m: float = DEFAULT_ARM_TETHER_ANTI_STALL_REVERSAL_TOL_M,
+    ) -> None:
+        if max_boost_steps < 0:
+            raise ValueError(f"max_boost_steps must be >= 0, got {max_boost_steps}")
+        if vel_thresh_mps < 0.0:
+            raise ValueError(f"vel_thresh_mps must be >= 0.0, got {vel_thresh_mps}")
+        if move_thresh_mps < vel_thresh_mps:
+            raise ValueError(
+                f"move_thresh_mps ({move_thresh_mps}) must be >= vel_thresh_mps ({vel_thresh_mps})"
+            )
+        if delay_sec < 0.0:
+            raise ValueError(f"delay_sec must be >= 0.0, got {delay_sec}")
+        if ramp_steps_per_sec < 0.0:
+            raise ValueError(
+                f"ramp_steps_per_sec must be >= 0.0, got {ramp_steps_per_sec}"
+            )
+        if decay_steps_per_sec < 0.0:
+            raise ValueError(
+                f"decay_steps_per_sec must be >= 0.0, got {decay_steps_per_sec}"
+            )
+        if intent_min_m < 0.0:
+            raise ValueError(f"intent_min_m must be >= 0.0, got {intent_min_m}")
+        if vel_window_sec <= 0.0:
+            raise ValueError(f"vel_window_sec must be > 0.0, got {vel_window_sec}")
+        if reversal_tol_m < 0.0:
+            raise ValueError(f"reversal_tol_m must be >= 0.0, got {reversal_tol_m}")
+
+        self._max_boost_steps = int(max_boost_steps)
+        self._vel_thresh_mps = float(vel_thresh_mps)
+        self._move_thresh_mps = float(move_thresh_mps)
+        self._delay_sec = float(delay_sec)
+        self._ramp_steps_per_sec = float(ramp_steps_per_sec)
+        self._decay_steps_per_sec = float(decay_steps_per_sec)
+        self._intent_min_m = float(intent_min_m)
+        self._vel_window_sec = float(vel_window_sec)
+        self._reversal_tol_m = float(reversal_tol_m)
+
+        self._eef_hist: deque[tuple[float, np.ndarray]] = deque()
+        self._last_update_time: float | None = None
+        self._low_speed_accum_sec: float = 0.0
+        self._is_stalled: bool = False
+        self._boost_steps: float = 0.0
+        self._last_speed_mps: float = 0.0
+
+    def reset(self) -> None:
+        self._eef_hist.clear()
+        self._last_update_time = None
+        self._low_speed_accum_sec = 0.0
+        self._is_stalled = False
+        self._boost_steps = 0.0
+        self._last_speed_mps = 0.0
+
+    def status(self) -> tuple[bool, float, float]:
+        return (self._is_stalled, self._boost_steps, self._last_speed_mps)
+
+    def update(
+        self,
+        *,
+        current_eef_pos: np.ndarray | None,
+        traj_eef: np.ndarray,
+        k_star: int,
+        base_lookahead_steps: int,
+        now_sec: float | None,
+        active: bool,
+    ) -> int:
+        if (
+            self._max_boost_steps <= 0
+            or not active
+            or current_eef_pos is None
+            or now_sec is None
+        ):
+            self.reset()
+            return 0
+
+        eef = np.asarray(current_eef_pos, dtype=np.float64).reshape(-1)
+        if eef.shape != (3,) or not np.isfinite(eef).all():
+            self.reset()
+            return 0
+
+        if self._last_update_time is None:
+            dt = 0.0
+        else:
+            dt = min(max(0.0, now_sec - self._last_update_time), 0.5)
+        self._last_update_time = now_sec
+
+        if not self._eef_hist or now_sec > self._eef_hist[-1][0]:
+            self._eef_hist.append((now_sec, eef.copy()))
+        while (
+            len(self._eef_hist) >= 2
+            and (now_sec - self._eef_hist[1][0]) >= self._vel_window_sec
+        ):
+            self._eef_hist.popleft()
+
+        span = (now_sec - self._eef_hist[0][0]) if len(self._eef_hist) >= 2 else 0.0
+        has_vel = span > 1e-6
+        speed_mps = (
+            float(np.linalg.norm(eef - self._eef_hist[0][1]) / span) if has_vel else 0.0
+        )
+        self._last_speed_mps = speed_mps
+
+        t_len = traj_eef.shape[0]
+        max_probe = min(
+            k_star + base_lookahead_steps + self._max_boost_steps, t_len - 1
+        )
+        xy_deltas = traj_eef[k_star : max_probe + 1, :2] - traj_eef[k_star, :2]
+        max_upcoming_xy = (
+            float(np.max(np.linalg.norm(xy_deltas, axis=1)))
+            if xy_deltas.shape[0] > 0
+            else 0.0
+        )
+        motion_intended = max_upcoming_xy >= self._intent_min_m
+
+        if not motion_intended:
+            self._is_stalled = False
+            self._low_speed_accum_sec = 0.0
+            self._boost_steps = max(
+                0.0, self._boost_steps - self._decay_steps_per_sec * dt
+            )
+        elif not self._is_stalled:
+            if has_vel and speed_mps < self._vel_thresh_mps:
+                self._low_speed_accum_sec += dt
+                if self._low_speed_accum_sec >= self._delay_sec:
+                    self._is_stalled = True
+            else:
+                self._low_speed_accum_sec = 0.0
+
+            if self._is_stalled:
+                self._boost_steps = min(
+                    float(self._max_boost_steps),
+                    self._boost_steps + self._ramp_steps_per_sec * dt,
+                )
+            else:
+                self._boost_steps = max(
+                    0.0, self._boost_steps - self._decay_steps_per_sec * dt
+                )
+        else:
+            if has_vel and speed_mps > self._move_thresh_mps:
+                self._is_stalled = False
+                self._low_speed_accum_sec = 0.0
+                self._boost_steps = max(
+                    0.0, self._boost_steps - self._decay_steps_per_sec * dt
+                )
+            else:
+                self._boost_steps = min(
+                    float(self._max_boost_steps),
+                    self._boost_steps + self._ramp_steps_per_sec * dt,
+                )
+
+        return int(math.floor(self._boost_steps))
+
+    def select_boosted_index(
+        self,
+        *,
+        traj_eef: np.ndarray,
+        current_eef_pos: np.ndarray,
+        base_idx: int,
+        boost_steps: int,
+    ) -> int:
+        """Advance lookahead from `base_idx` without walking past a horizontal U-turn peak."""
+        t_len = traj_eef.shape[0]
+        max_idx = min(base_idx + max(0, boost_steps), t_len - 1)
+        if max_idx <= base_idx:
+            return base_idx
+
+        eef_xy = current_eef_pos[:2]
+        best_idx = base_idx
+        best_dist = float(np.linalg.norm(traj_eef[base_idx, :2] - eef_xy))
+        for k in range(base_idx + 1, max_idx + 1):
+            d = float(np.linalg.norm(traj_eef[k, :2] - eef_xy))
+            if d >= best_dist:
+                best_dist = d
+                best_idx = k
+            elif d < best_dist - self._reversal_tol_m:
+                break
+        return best_idx
+
+
 class TrajectoryStepQueue:
     """Thread-safe trajectory tracker for publishing predicted tether poses.
 
@@ -502,6 +711,14 @@ class TrajectoryStepQueue:
         pursuit_search_window: int = DEFAULT_ARM_TETHER_PURSUIT_WINDOW,
         max_speed_mps: float = 0.0,
         chunk_control_hz: float = DEFAULT_ARM_TETHER_CHUNK_HZ,
+        anti_stall_max_boost_steps: int = 0,
+        anti_stall_vel_thresh_mps: float = DEFAULT_ARM_TETHER_ANTI_STALL_VEL_THRESH_MPS,
+        anti_stall_move_thresh_mps: float = DEFAULT_ARM_TETHER_ANTI_STALL_MOVE_THRESH_MPS,
+        anti_stall_delay_sec: float = DEFAULT_ARM_TETHER_ANTI_STALL_DELAY_SEC,
+        anti_stall_ramp_steps_per_sec: float = DEFAULT_ARM_TETHER_ANTI_STALL_RAMP_STEPS_PER_SEC,
+        anti_stall_decay_steps_per_sec: float = DEFAULT_ARM_TETHER_ANTI_STALL_DECAY_STEPS_PER_SEC,
+        anti_stall_intent_min_m: float = DEFAULT_ARM_TETHER_ANTI_STALL_INTENT_MIN_M,
+        anti_stall_vel_window_sec: float = DEFAULT_ARM_TETHER_ANTI_STALL_VEL_WINDOW_SEC,
     ) -> None:
         if action_horizon < 0:
             raise ValueError(f"action_horizon must be >= 0, got {action_horizon}")
@@ -550,6 +767,16 @@ class TrajectoryStepQueue:
         self._last_k_star: int = 0
         self._last_target_idx: int = 0
         self._last_used_eef_tf: bool = False
+        self._anti_stall = AntiStallController(
+            max_boost_steps=anti_stall_max_boost_steps,
+            vel_thresh_mps=anti_stall_vel_thresh_mps,
+            move_thresh_mps=anti_stall_move_thresh_mps,
+            delay_sec=anti_stall_delay_sec,
+            ramp_steps_per_sec=anti_stall_ramp_steps_per_sec,
+            decay_steps_per_sec=anti_stall_decay_steps_per_sec,
+            intent_min_m=anti_stall_intent_min_m,
+            vel_window_sec=anti_stall_vel_window_sec,
+        )
 
     def update_trajectory(
         self, traj_xyz: np.ndarray, gripper_traj: np.ndarray | None = None
@@ -625,6 +852,7 @@ class TrajectoryStepQueue:
         *,
         current_eef_pos: np.ndarray | None = None,
         now_sec: float | None = None,
+        anti_stall_active: bool = True,
     ) -> tuple[np.ndarray, float | None] | None:
         with self._lock:
             if self._tracking_mode == "chunk":
@@ -665,10 +893,13 @@ class TrajectoryStepQueue:
             t_len = self._active_traj.shape[0]
             used_eef = False
             k_star: int | None = None
+            eef: np.ndarray | None = None
+            traj_eef: np.ndarray | None = None
 
             if self._tracking_mode == "pure_pursuit" and current_eef_pos is not None:
-                eef = np.asarray(current_eef_pos, dtype=np.float64).reshape(-1)
-                if eef.shape == (3,) and np.isfinite(eef).all():
+                eef_cand = np.asarray(current_eef_pos, dtype=np.float64).reshape(-1)
+                if eef_cand.shape == (3,) and np.isfinite(eef_cand).all():
+                    eef = eef_cand
                     traj_eef = _extract_traj_eef_positions(self._active_traj)
                     search_start = min(self._active_cursor, t_len - 1)
                     if self._pursuit_search_window > 0:
@@ -701,7 +932,30 @@ class TrajectoryStepQueue:
                 self._active_cursor = k_star
 
             self._active_steps_since_load += 1
-            target_idx = min(k_star + self._lookahead_steps, t_len - 1)
+            base_idx = min(k_star + self._lookahead_steps, t_len - 1)
+            if (
+                self._tracking_mode == "pure_pursuit"
+                and used_eef
+                and eef is not None
+                and traj_eef is not None
+            ):
+                boost_int = self._anti_stall.update(
+                    current_eef_pos=eef,
+                    traj_eef=traj_eef,
+                    k_star=k_star,
+                    base_lookahead_steps=self._lookahead_steps,
+                    now_sec=now_sec,
+                    active=anti_stall_active,
+                )
+                target_idx = self._anti_stall.select_boosted_index(
+                    traj_eef=traj_eef,
+                    current_eef_pos=eef,
+                    base_idx=base_idx,
+                    boost_steps=boost_int,
+                )
+            else:
+                self._anti_stall.reset()
+                target_idx = base_idx
             raw_pose = self._active_traj[target_idx]
             raw_gripper = (
                 float(self._active_gripper[target_idx])
@@ -718,11 +972,22 @@ class TrajectoryStepQueue:
         *,
         current_eef_pos: np.ndarray | None = None,
         now_sec: float | None = None,
+        anti_stall_active: bool = True,
     ) -> np.ndarray | None:
         item = self.pop_next_step_with_gripper(
-            current_eef_pos=current_eef_pos, now_sec=now_sec
+            current_eef_pos=current_eef_pos,
+            now_sec=now_sec,
+            anti_stall_active=anti_stall_active,
         )
         return item[0] if item is not None else None
+
+    def reset_anti_stall(self) -> None:
+        with self._lock:
+            self._anti_stall.reset()
+
+    def get_anti_stall_status(self) -> tuple[bool, float, float]:
+        with self._lock:
+            return self._anti_stall.status()
 
     def get_tracking_status(self) -> tuple[int, int, bool]:
         with self._lock:
@@ -1266,6 +1531,38 @@ class HumanPosePolicyNode(Node):
             float(cli_defaults["arm_tether_chunk_hz"]),
         )
         self.declare_parameter(
+            "arm_tether_anti_stall_max_boost",
+            int(cli_defaults["arm_tether_anti_stall_max_boost"]),
+        )
+        self.declare_parameter(
+            "arm_tether_anti_stall_vel_thresh_mps",
+            float(cli_defaults["arm_tether_anti_stall_vel_thresh_mps"]),
+        )
+        self.declare_parameter(
+            "arm_tether_anti_stall_move_thresh_mps",
+            float(cli_defaults["arm_tether_anti_stall_move_thresh_mps"]),
+        )
+        self.declare_parameter(
+            "arm_tether_anti_stall_delay_sec",
+            float(cli_defaults["arm_tether_anti_stall_delay_sec"]),
+        )
+        self.declare_parameter(
+            "arm_tether_anti_stall_ramp_steps_per_sec",
+            float(cli_defaults["arm_tether_anti_stall_ramp_steps_per_sec"]),
+        )
+        self.declare_parameter(
+            "arm_tether_anti_stall_decay_steps_per_sec",
+            float(cli_defaults["arm_tether_anti_stall_decay_steps_per_sec"]),
+        )
+        self.declare_parameter(
+            "arm_tether_anti_stall_intent_min_m",
+            float(cli_defaults["arm_tether_anti_stall_intent_min_m"]),
+        )
+        self.declare_parameter(
+            "arm_tether_anti_stall_vel_window_sec",
+            float(cli_defaults["arm_tether_anti_stall_vel_window_sec"]),
+        )
+        self.declare_parameter(
             "publish_arm_tether_vis",
             bool(cli_defaults["publish_arm_tether_vis"]),
         )
@@ -1442,6 +1739,30 @@ class HumanPosePolicyNode(Node):
         )
         self.arm_tether_chunk_hz = float(
             self.get_parameter("arm_tether_chunk_hz").value
+        )
+        self.arm_tether_anti_stall_max_boost = int(
+            self.get_parameter("arm_tether_anti_stall_max_boost").value
+        )
+        self.arm_tether_anti_stall_vel_thresh_mps = float(
+            self.get_parameter("arm_tether_anti_stall_vel_thresh_mps").value
+        )
+        self.arm_tether_anti_stall_move_thresh_mps = float(
+            self.get_parameter("arm_tether_anti_stall_move_thresh_mps").value
+        )
+        self.arm_tether_anti_stall_delay_sec = float(
+            self.get_parameter("arm_tether_anti_stall_delay_sec").value
+        )
+        self.arm_tether_anti_stall_ramp_steps_per_sec = float(
+            self.get_parameter("arm_tether_anti_stall_ramp_steps_per_sec").value
+        )
+        self.arm_tether_anti_stall_decay_steps_per_sec = float(
+            self.get_parameter("arm_tether_anti_stall_decay_steps_per_sec").value
+        )
+        self.arm_tether_anti_stall_intent_min_m = float(
+            self.get_parameter("arm_tether_anti_stall_intent_min_m").value
+        )
+        self.arm_tether_anti_stall_vel_window_sec = float(
+            self.get_parameter("arm_tether_anti_stall_vel_window_sec").value
         )
         self.publish_arm_tether_vis = bool(
             self.get_parameter("publish_arm_tether_vis").value
@@ -1733,6 +2054,14 @@ class HumanPosePolicyNode(Node):
             pursuit_search_window=self.arm_tether_pursuit_window,
             max_speed_mps=self.arm_tether_max_speed_mps,
             chunk_control_hz=self.arm_tether_chunk_hz,
+            anti_stall_max_boost_steps=self.arm_tether_anti_stall_max_boost,
+            anti_stall_vel_thresh_mps=self.arm_tether_anti_stall_vel_thresh_mps,
+            anti_stall_move_thresh_mps=self.arm_tether_anti_stall_move_thresh_mps,
+            anti_stall_delay_sec=self.arm_tether_anti_stall_delay_sec,
+            anti_stall_ramp_steps_per_sec=self.arm_tether_anti_stall_ramp_steps_per_sec,
+            anti_stall_decay_steps_per_sec=self.arm_tether_anti_stall_decay_steps_per_sec,
+            anti_stall_intent_min_m=self.arm_tether_anti_stall_intent_min_m,
+            anti_stall_vel_window_sec=self.arm_tether_anti_stall_vel_window_sec,
         )
         if self.publish_arm_tether_points:
             self._arm_tether_pub = self.create_publisher(
@@ -1803,7 +2132,7 @@ class HumanPosePolicyNode(Node):
             f"gripper_in={'OFF' if not self.include_gripper_proprio else f'{self.gripper_state_topic} (fifo={self.gripper_fifo_size}, default={self.default_gripper_distance})'} | "
             f"pub={self.output_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}x{self.num_points}x{self.point_dim}) | "
             f"gripper_out={'OFF' if not self.predict_gripper else f'traj={self.gripper_trajectory_topic} ({msg_cls.__name__}, {self.cfg.pred_horizon}) cmd={gripper_cmd_desc} clip=[{self.cfg.gripper_clip_min:.3f},{self.cfg.gripper_clip_max:.3f}]m'} | "
-            f"arm_tether={'OFF' if not self.publish_arm_tether_points else f'{self.arm_tether_points_topic} (Float64MultiArray, hz={self.arm_tether_publish_hz:.1f}, mode={self.arm_tether_tracking_mode}, lead={self.arm_tether_lookahead_steps}, ema={self.arm_tether_ema_alpha:.2f}, pursuit_win={self.arm_tether_pursuit_window}, max_speed={self.arm_tether_max_speed_mps:.2f}m/s, chunk_hz={self.arm_tether_chunk_hz:.1f}, horizon={self.arm_tether_action_horizon or self.cfg.pred_horizon}, teleop_gate=closed)'} | "
+            f"arm_tether={'OFF' if not self.publish_arm_tether_points else f'{self.arm_tether_points_topic} (Float64MultiArray, hz={self.arm_tether_publish_hz:.1f}, mode={self.arm_tether_tracking_mode}, lead={self.arm_tether_lookahead_steps}, ema={self.arm_tether_ema_alpha:.2f}, pursuit_win={self.arm_tether_pursuit_window}, max_speed={self.arm_tether_max_speed_mps:.2f}m/s, chunk_hz={self.arm_tether_chunk_hz:.1f}, anti_stall=+{self.arm_tether_anti_stall_max_boost}st, horizon={self.arm_tether_action_horizon or self.cfg.pred_horizon}, teleop_gate=closed)'} | "
             f"arm_tether_vis={'OFF' if not self.publish_arm_tether_vis else f'{self.arm_tether_vis_topic} (MarkerArray, frame={self.arm_tether_vis_frame})'} | "
             f"robot_tether={'OFF' if not self.publish_robot_tether_points else f'{self.robot_tether_points_topic} (ns={self.robot_namespace}, side={self.robot_side})'} | "
             f"loop={self.inference_hz:.1f}Hz ddim_steps={self.num_inference_steps} "
@@ -2284,7 +2613,12 @@ class HumanPosePolicyNode(Node):
         del request
         with self._teleop_gate_lock:
             self.teleop_gate = not self.teleop_gate
-            new_state = "opened" if self.teleop_gate else "closed"
+            is_open = self.teleop_gate
+            new_state = "opened" if is_open else "closed"
+        if not is_open:
+            queue = getattr(self, "_arm_tether_queue", None)
+            if queue is not None:
+                queue.reset_anti_stall()
         self.get_logger().info(f"Teleop gate {new_state}.")
         response.success = True
         response.message = f"Teleop gate {new_state}"
@@ -2300,24 +2634,28 @@ class HumanPosePolicyNode(Node):
             or publish_gripper
         ):
             return
+        with self._teleop_gate_lock:
+            teleop_open = self.teleop_gate
         tracking_mode = getattr(self, "arm_tether_tracking_mode", "chunk")
         if tracking_mode == "pure_pursuit":
             current_eef = self._get_current_eef_position()
             step = self._arm_tether_queue.pop_next_step_with_gripper(
                 current_eef_pos=current_eef,
                 now_sec=time.monotonic(),
+                anti_stall_active=teleop_open,
             )
         elif tracking_mode == "lookahead":
             step = self._arm_tether_queue.pop_next_step_with_gripper(
-                now_sec=time.monotonic()
+                now_sec=time.monotonic(),
+                anti_stall_active=teleop_open,
             )
         else:
-            step = self._arm_tether_queue.pop_next_step_with_gripper()
+            step = self._arm_tether_queue.pop_next_step_with_gripper(
+                anti_stall_active=teleop_open
+            )
         if step is None:
             return
         step_xyz, step_gripper = step
-        with self._teleop_gate_lock:
-            teleop_open = self.teleop_gate
         if (
             teleop_open
             and self.publish_arm_tether_points
@@ -2483,6 +2821,9 @@ class HumanPosePolicyNode(Node):
                     k_star, target_idx, used_eef_tf = (
                         self._arm_tether_queue.get_tracking_status()
                     )
+                    is_stalled, boost_steps, eef_speed_mps = (
+                        self._arm_tether_queue.get_anti_stall_status()
+                    )
                     self.get_logger().info(
                         f"Inference: {hz:.1f} Hz | avg_infer={infer_ms_accum / iters_since_log:.1f} ms | "
                         f"avg_joint_dt={match_ms_accum / iters_since_log:.2f} ms | "
@@ -2491,7 +2832,9 @@ class HumanPosePolicyNode(Node):
                         f"cam_fifo={window.cam0_fifo_len}/{window.cam1_fifo_len} | "
                         f"fifo={fifo_len}/{self._joint_fifo.maxlen} | "
                         f"track={self.arm_tether_tracking_mode} k*={k_star} idx={target_idx} "
-                        f"eef_tf={'ok' if used_eef_tf else 'fallback'}"
+                        f"eef_tf={'ok' if used_eef_tf else 'fallback'} "
+                        f"stall={'YES' if is_stalled else 'no'} boost=+{boost_steps:.1f} "
+                        f"v_eef={eef_speed_mps * 100.0:.1f}cm/s"
                     )
                     last_stat_log = now
                     iters_since_log = 0
@@ -2791,6 +3134,54 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
         help="Nominal trajectory step frequency (Hz) used for time-based progress fallback in lookahead/pure_pursuit modes.",
     )
     parser.add_argument(
+        "--arm-tether-anti-stall-max-boost",
+        type=int,
+        default=DEFAULT_ARM_TETHER_ANTI_STALL_MAX_BOOST,
+        help="Max extra lookahead steps added by Layer 1 anti-stall in pure_pursuit mode (0 disables anti-stall).",
+    )
+    parser.add_argument(
+        "--arm-tether-anti-stall-vel-thresh-mps",
+        type=float,
+        default=DEFAULT_ARM_TETHER_ANTI_STALL_VEL_THRESH_MPS,
+        help="EEF speed threshold (m/s) below which stall timer accumulates.",
+    )
+    parser.add_argument(
+        "--arm-tether-anti-stall-move-thresh-mps",
+        type=float,
+        default=DEFAULT_ARM_TETHER_ANTI_STALL_MOVE_THRESH_MPS,
+        help="EEF speed threshold (m/s) above which stall state clears (hysteresis).",
+    )
+    parser.add_argument(
+        "--arm-tether-anti-stall-delay-sec",
+        type=float,
+        default=DEFAULT_ARM_TETHER_ANTI_STALL_DELAY_SEC,
+        help="Continuous low-speed duration (s) before anti-stall boost engages.",
+    )
+    parser.add_argument(
+        "--arm-tether-anti-stall-ramp-steps-per-sec",
+        type=float,
+        default=DEFAULT_ARM_TETHER_ANTI_STALL_RAMP_STEPS_PER_SEC,
+        help="Rate (steps/s) at which extra lookahead ramps up while stalled.",
+    )
+    parser.add_argument(
+        "--arm-tether-anti-stall-decay-steps-per-sec",
+        type=float,
+        default=DEFAULT_ARM_TETHER_ANTI_STALL_DECAY_STEPS_PER_SEC,
+        help="Rate (steps/s) at which extra lookahead decays after breakaway.",
+    )
+    parser.add_argument(
+        "--arm-tether-anti-stall-intent-min-m",
+        type=float,
+        default=DEFAULT_ARM_TETHER_ANTI_STALL_INTENT_MIN_M,
+        help="Minimum upcoming horizontal trajectory travel (m) required to trigger anti-stall.",
+    )
+    parser.add_argument(
+        "--arm-tether-anti-stall-vel-window-sec",
+        type=float,
+        default=DEFAULT_ARM_TETHER_ANTI_STALL_VEL_WINDOW_SEC,
+        help="Sliding window (s) for net-displacement EEF speed estimation.",
+    )
+    parser.add_argument(
         "--disable-arm-tether-vis",
         action="store_true",
         help="Disable publishing MarkerArray visualization of single-step arm tether points.",
@@ -2873,6 +3264,14 @@ def main(argv: list[str] | None = None) -> None:
         "arm_tether_pursuit_window": args.arm_tether_pursuit_window,
         "arm_tether_max_speed_mps": args.arm_tether_max_speed_mps,
         "arm_tether_chunk_hz": args.arm_tether_chunk_hz,
+        "arm_tether_anti_stall_max_boost": args.arm_tether_anti_stall_max_boost,
+        "arm_tether_anti_stall_vel_thresh_mps": args.arm_tether_anti_stall_vel_thresh_mps,
+        "arm_tether_anti_stall_move_thresh_mps": args.arm_tether_anti_stall_move_thresh_mps,
+        "arm_tether_anti_stall_delay_sec": args.arm_tether_anti_stall_delay_sec,
+        "arm_tether_anti_stall_ramp_steps_per_sec": args.arm_tether_anti_stall_ramp_steps_per_sec,
+        "arm_tether_anti_stall_decay_steps_per_sec": args.arm_tether_anti_stall_decay_steps_per_sec,
+        "arm_tether_anti_stall_intent_min_m": args.arm_tether_anti_stall_intent_min_m,
+        "arm_tether_anti_stall_vel_window_sec": args.arm_tether_anti_stall_vel_window_sec,
         "publish_arm_tether_vis": not args.disable_arm_tether_vis,
         "arm_tether_vis_topic": args.arm_tether_vis_topic,
         "arm_tether_vis_frame": args.arm_tether_vis_frame,

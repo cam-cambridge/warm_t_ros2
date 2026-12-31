@@ -112,6 +112,30 @@ def _launch_setup(context, *args, **kwargs):
                     "arm_tether_pursuit_window": int(cfg("arm_tether_pursuit_window")),
                     "arm_tether_max_speed_mps": float(cfg("arm_tether_max_speed_mps")),
                     "arm_tether_chunk_hz": float(cfg("arm_tether_chunk_hz")),
+                    "arm_tether_anti_stall_max_boost": int(
+                        cfg("arm_tether_anti_stall_max_boost")
+                    ),
+                    "arm_tether_anti_stall_vel_thresh_mps": float(
+                        cfg("arm_tether_anti_stall_vel_thresh_mps")
+                    ),
+                    "arm_tether_anti_stall_move_thresh_mps": float(
+                        cfg("arm_tether_anti_stall_move_thresh_mps")
+                    ),
+                    "arm_tether_anti_stall_delay_sec": float(
+                        cfg("arm_tether_anti_stall_delay_sec")
+                    ),
+                    "arm_tether_anti_stall_ramp_steps_per_sec": float(
+                        cfg("arm_tether_anti_stall_ramp_steps_per_sec")
+                    ),
+                    "arm_tether_anti_stall_decay_steps_per_sec": float(
+                        cfg("arm_tether_anti_stall_decay_steps_per_sec")
+                    ),
+                    "arm_tether_anti_stall_intent_min_m": float(
+                        cfg("arm_tether_anti_stall_intent_min_m")
+                    ),
+                    "arm_tether_anti_stall_vel_window_sec": float(
+                        cfg("arm_tether_anti_stall_vel_window_sec")
+                    ),
                     "publish_arm_tether_vis": _parse_bool(
                         cfg("publish_arm_tether_vis")
                     ),
@@ -464,6 +488,46 @@ def generate_launch_description():
                 "arm_tether_chunk_hz",
                 default_value="20.0",
                 description="Nominal trajectory step frequency (Hz) used for time-based fallback in lookahead/pure_pursuit modes.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_anti_stall_max_boost",
+                default_value="16",
+                description="Max extra lookahead steps added by Layer 1 anti-stall in pure_pursuit mode (0 disables).",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_anti_stall_vel_thresh_mps",
+                default_value="0.015",
+                description="EEF speed threshold (m/s) below which stall timer accumulates.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_anti_stall_move_thresh_mps",
+                default_value="0.030",
+                description="EEF speed threshold (m/s) above which stall state clears (hysteresis).",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_anti_stall_delay_sec",
+                default_value="0.25",
+                description="Continuous low-speed duration (s) before anti-stall boost engages.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_anti_stall_ramp_steps_per_sec",
+                default_value="12.0",
+                description="Rate (steps/s) at which extra lookahead ramps up while stalled.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_anti_stall_decay_steps_per_sec",
+                default_value="20.0",
+                description="Rate (steps/s) at which extra lookahead decays after breakaway.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_anti_stall_intent_min_m",
+                default_value="0.015",
+                description="Minimum upcoming horizontal trajectory travel (m) required to trigger anti-stall.",
+            ),
+            DeclareLaunchArgument(
+                "arm_tether_anti_stall_vel_window_sec",
+                default_value="0.15",
+                description="Sliding window (s) for net-displacement EEF speed estimation.",
             ),
             DeclareLaunchArgument(
                 "publish_arm_tether_vis",

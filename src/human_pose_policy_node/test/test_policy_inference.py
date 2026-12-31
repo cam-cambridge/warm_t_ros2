@@ -993,6 +993,311 @@ class TestPolicyInferenceHelpers(unittest.TestCase):
         self.assertEqual(args_custom.cam_fifo_size, 120)
         self.assertAlmostEqual(args_custom.obs_step_ms, 66.7)
 
+    def test_anti_stall_detection_ramp_jitter_hysteresis_and_decay(self) -> None:
+        traj = np.zeros((40, 12, 3), dtype=np.float64)
+        xs = np.linspace(0.0, 0.39, 40)  # 1 cm/step along +X
+        traj[:, -2, 0] = xs - 0.1
+        traj[:, -1, 0] = xs + 0.1
+
+        q = TrajectoryStepQueue(
+            tracking_mode="pure_pursuit",
+            lookahead_steps=8,
+            ema_alpha=1.0,
+            pursuit_search_window=16,
+            anti_stall_max_boost_steps=16,
+            anti_stall_vel_thresh_mps=0.015,
+            anti_stall_move_thresh_mps=0.030,
+            anti_stall_delay_sec=0.25,
+            anti_stall_ramp_steps_per_sec=12.0,
+            anti_stall_decay_steps_per_sec=20.0,
+            anti_stall_intent_min_m=0.015,
+            anti_stall_vel_window_sec=0.15,
+        )
+        q.update_trajectory(traj)
+
+        # Oscillate +/-1 mm at 20 Hz (high instantaneous speed, tiny net displacement)
+        eef_base = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+        dt = 0.05
+        # Before delay_sec completes (t = 0.00..0.25): no stall, no boost.
+        # (At t=0.05 the window only spans 50 ms, so +/-1 mm looks like 4 cm/s; once the
+        # 150 ms window fills, net displacement drops to 1.33 cm/s < 1.5 cm/s.)
+        for i in range(6):
+            jitter_x = 0.001 if (i % 2 == 0) else -0.001
+            _ = q.pop_next_step(
+                current_eef_pos=eef_base + np.array([jitter_x, 0.0, 0.0]),
+                now_sec=i * dt,
+            )
+            is_stalled, boost_steps, _ = q.get_anti_stall_status()
+            self.assertFalse(is_stalled)
+            self.assertAlmostEqual(boost_steps, 0.0, places=6)
+            _, target_idx, used_eef = q.get_tracking_status()
+            self.assertTrue(used_eef)
+            self.assertEqual(target_idx, 8)
+
+        # At t = 0.30 s (low-speed accum reaches 0.25 s): enters stalled and begins ramping
+        _ = q.pop_next_step(
+            current_eef_pos=eef_base + np.array([0.001, 0.0, 0.0]),
+            now_sec=0.30,
+        )
+        is_stalled, boost_steps, speed = q.get_anti_stall_status()
+        self.assertTrue(is_stalled)
+        self.assertAlmostEqual(boost_steps, 0.6, places=6)
+        self.assertLess(speed, 0.015)
+
+        # Keep stalled for 0.5 s more (t = 0.35 .. 0.80): ramps +6.0 steps -> 6.6
+        for i in range(7, 17):
+            jitter_x = 0.001 if (i % 2 == 0) else -0.001
+            _ = q.pop_next_step(
+                current_eef_pos=eef_base + np.array([jitter_x, 0.0, 0.0]),
+                now_sec=i * dt,
+            )
+        is_stalled, boost_steps, _ = q.get_anti_stall_status()
+        self.assertTrue(is_stalled)
+        self.assertAlmostEqual(boost_steps, 6.6, places=5)
+        k_star, target_idx, _ = q.get_tracking_status()
+        self.assertEqual(target_idx, k_star + 8 + 6)
+
+        # Mid-band speed (~0.020 m/s, between 0.015 and 0.030): stays stalled (hysteresis)
+        t_mid = 17 * dt
+        eef_x = 0.001
+        for _ in range(4):
+            eef_x += 0.020 * dt
+            _ = q.pop_next_step(
+                current_eef_pos=np.array([eef_x, 0.0, 0.0]),
+                now_sec=t_mid,
+            )
+            t_mid += dt
+        is_stalled, boost_after_mid, speed_mid = q.get_anti_stall_status()
+        self.assertGreater(speed_mid, 0.015)
+        self.assertLess(speed_mid, 0.030)
+        self.assertTrue(is_stalled)
+        self.assertGreater(boost_after_mid, boost_steps)
+
+        # Ramp until saturated at max_boost_steps = 16
+        for _ in range(20):
+            _ = q.pop_next_step(
+                current_eef_pos=np.array([eef_x, 0.0, 0.0]),
+                now_sec=t_mid,
+            )
+            t_mid += dt
+        is_stalled, boost_sat, _ = q.get_anti_stall_status()
+        self.assertTrue(is_stalled)
+        self.assertAlmostEqual(boost_sat, 16.0, places=6)
+
+        # Breakaway at 0.08 m/s (> 0.030 m/s): clears stall and decays smoothly (not instant 0)
+        decayed_seen = False
+        prev_boost = boost_sat
+        for _ in range(8):
+            eef_x += 0.08 * dt
+            _ = q.pop_next_step(
+                current_eef_pos=np.array([eef_x, 0.0, 0.0]),
+                now_sec=t_mid,
+            )
+            t_mid += dt
+            st, b, spd = q.get_anti_stall_status()
+            if not st and spd > 0.030:
+                if 0.0 < b < prev_boost:
+                    decayed_seen = True
+                prev_boost = b
+        self.assertTrue(decayed_seen)
+        st_end, b_end, _ = q.get_anti_stall_status()
+        self.assertFalse(st_end)
+        self.assertLess(b_end, boost_sat)
+
+    def test_anti_stall_intent_guard_and_uturn_safeguard(self) -> None:
+        # 1. Static / hover trajectory (< intent_min_m) never triggers stall or boost
+        static_traj = np.zeros((40, 12, 3), dtype=np.float64)
+        static_traj[:, -2, 0] = -0.1
+        static_traj[:, -1, 0] = 0.1
+        static_traj[:, -2:, 0] += np.linspace(0.0, 0.005, 40)[:, None]  # 5 mm total
+
+        q = TrajectoryStepQueue(
+            tracking_mode="pure_pursuit",
+            lookahead_steps=8,
+            ema_alpha=1.0,
+            anti_stall_max_boost_steps=16,
+            anti_stall_delay_sec=0.10,
+            anti_stall_ramp_steps_per_sec=20.0,
+            anti_stall_decay_steps_per_sec=20.0,
+            anti_stall_intent_min_m=0.015,
+        )
+        q.update_trajectory(static_traj)
+        for i in range(15):
+            _ = q.pop_next_step(
+                current_eef_pos=np.array([0.0, 0.0, 0.0]),
+                now_sec=i * 0.05,
+            )
+        self.assertEqual(q.get_anti_stall_status()[:2], (False, 0.0))
+
+        # Switching to a moving chunk triggers stall, then back to static clears & decays smoothly
+        moving_traj = np.zeros((40, 12, 3), dtype=np.float64)
+        xs = np.linspace(0.0, 0.39, 40)
+        moving_traj[:, -2, 0] = xs - 0.1
+        moving_traj[:, -1, 0] = xs + 0.1
+        q.update_trajectory(moving_traj)
+        for i in range(15, 25):
+            _ = q.pop_next_step(
+                current_eef_pos=np.array([0.0, 0.0, 0.0]),
+                now_sec=i * 0.05,
+            )
+        st_mov, boost_mov, _ = q.get_anti_stall_status()
+        self.assertTrue(st_mov)
+        self.assertGreater(boost_mov, 4.0)
+
+        q.update_trajectory(static_traj)
+        _ = q.pop_next_step(
+            current_eef_pos=np.array([0.0, 0.0, 0.0]),
+            now_sec=25 * 0.05,
+        )
+        st_after, boost_after, _ = q.get_anti_stall_status()
+        self.assertFalse(st_after)
+        self.assertGreater(boost_after, 0.0)
+        self.assertAlmostEqual(boost_after, boost_mov - 1.0, places=5)
+
+        # 2. U-turn / reversal safeguard stops boosting at horizontal peak (k = 16)
+        out_x = np.linspace(0.0, 0.16, 17)  # indices 0..16, peak at k=16 (0.16 m)
+        back_x = np.linspace(0.15, -0.07, 23)  # indices 17..39 returning toward EEF
+        ux = np.concatenate([out_x, back_x])
+        uturn = np.zeros((40, 12, 3), dtype=np.float64)
+        uturn[:, -2, 0] = ux - 0.1
+        uturn[:, -1, 0] = ux + 0.1
+
+        q_uturn = TrajectoryStepQueue(
+            tracking_mode="pure_pursuit",
+            lookahead_steps=8,
+            ema_alpha=1.0,
+            pursuit_search_window=10,
+            anti_stall_max_boost_steps=16,
+            anti_stall_delay_sec=0.10,
+            anti_stall_ramp_steps_per_sec=40.0,
+        )
+        q_uturn.update_trajectory(uturn)
+        for i in range(20):
+            _ = q_uturn.pop_next_step(
+                current_eef_pos=np.array([0.0, 0.0, 0.0]),
+                now_sec=i * 0.05,
+            )
+        st_u, boost_u, _ = q_uturn.get_anti_stall_status()
+        k_star_u, target_idx_u, used_eef_u = q_uturn.get_tracking_status()
+        self.assertTrue(used_eef_u)
+        self.assertTrue(st_u)
+        self.assertAlmostEqual(boost_u, 16.0, places=6)
+        self.assertEqual(k_star_u, 0)
+        self.assertEqual(target_idx_u, 16)
+
+    def test_anti_stall_teleop_gate_and_cli_options(self) -> None:
+        args_default = parse_cli_args([])
+        self.assertEqual(args_default.arm_tether_anti_stall_max_boost, 16)
+        self.assertAlmostEqual(args_default.arm_tether_anti_stall_vel_thresh_mps, 0.015)
+        self.assertAlmostEqual(
+            args_default.arm_tether_anti_stall_move_thresh_mps, 0.030
+        )
+        self.assertAlmostEqual(args_default.arm_tether_anti_stall_delay_sec, 0.25)
+        self.assertAlmostEqual(
+            args_default.arm_tether_anti_stall_ramp_steps_per_sec, 12.0
+        )
+        self.assertAlmostEqual(
+            args_default.arm_tether_anti_stall_decay_steps_per_sec, 20.0
+        )
+        self.assertAlmostEqual(args_default.arm_tether_anti_stall_intent_min_m, 0.015)
+        self.assertAlmostEqual(args_default.arm_tether_anti_stall_vel_window_sec, 0.15)
+
+        args_custom = parse_cli_args(
+            [
+                "--arm-tether-anti-stall-max-boost",
+                "10",
+                "--arm-tether-anti-stall-vel-thresh-mps",
+                "0.02",
+                "--arm-tether-anti-stall-move-thresh-mps",
+                "0.04",
+                "--arm-tether-anti-stall-delay-sec",
+                "0.3",
+                "--arm-tether-anti-stall-ramp-steps-per-sec",
+                "8.0",
+                "--arm-tether-anti-stall-decay-steps-per-sec",
+                "15.0",
+                "--arm-tether-anti-stall-intent-min-m",
+                "0.02",
+                "--arm-tether-anti-stall-vel-window-sec",
+                "0.2",
+            ]
+        )
+        self.assertEqual(args_custom.arm_tether_anti_stall_max_boost, 10)
+        self.assertAlmostEqual(args_custom.arm_tether_anti_stall_vel_thresh_mps, 0.02)
+        self.assertAlmostEqual(args_custom.arm_tether_anti_stall_move_thresh_mps, 0.04)
+        self.assertAlmostEqual(args_custom.arm_tether_anti_stall_delay_sec, 0.3)
+        self.assertAlmostEqual(
+            args_custom.arm_tether_anti_stall_ramp_steps_per_sec, 8.0
+        )
+        self.assertAlmostEqual(
+            args_custom.arm_tether_anti_stall_decay_steps_per_sec, 15.0
+        )
+        self.assertAlmostEqual(args_custom.arm_tether_anti_stall_intent_min_m, 0.02)
+        self.assertAlmostEqual(args_custom.arm_tether_anti_stall_vel_window_sec, 0.2)
+
+        # Direct anti_stall_active=False guard
+        traj = np.zeros((40, 12, 3), dtype=np.float64)
+        xs = np.linspace(0.0, 0.39, 40)
+        traj[:, -2, 0] = xs - 0.1
+        traj[:, -1, 0] = xs + 0.1
+        q = TrajectoryStepQueue(
+            tracking_mode="pure_pursuit",
+            lookahead_steps=8,
+            ema_alpha=1.0,
+            anti_stall_max_boost_steps=16,
+            anti_stall_delay_sec=0.05,
+            anti_stall_ramp_steps_per_sec=40.0,
+        )
+        q.update_trajectory(traj)
+        for i in range(10):
+            _ = q.pop_next_step(
+                current_eef_pos=np.array([0.0, 0.0, 0.0]),
+                now_sec=i * 0.05,
+                anti_stall_active=False,
+            )
+        self.assertEqual(q.get_anti_stall_status(), (False, 0.0, 0.0))
+
+        # Node integration: closed gate prevents wind-up, open gate winds up, toggle OFF resets
+        node = object.__new__(HumanPosePolicyNode)
+        node._teleop_gate_lock = threading.Lock()
+        node.teleop_gate = False
+        node.publish_arm_tether_points = True
+        node.publish_arm_tether_vis = False
+        node.publish_gripper_command = False
+        node.eef_only_mode = False
+        node.arm_tether_tracking_mode = "pure_pursuit"
+        node._arm_tether_queue = q
+        node._arm_tether_pub = MagicMock()
+        node._arm_tether_vis_pub = None
+        node.get_logger = MagicMock()
+        node._get_current_eef_position = MagicMock(
+            return_value=np.array([0.0, 0.0, 0.0], dtype=np.float64)
+        )
+
+        with patch(
+            "human_pose_policy_node.policy_inference_node.time.monotonic",
+            side_effect=[i * 0.05 for i in range(30)],
+        ):
+            # Gate closed: 6 ticks -> still zero boost
+            for _ in range(6):
+                node._publish_next_arm_tether_step()
+            self.assertEqual(q.get_anti_stall_status(), (False, 0.0, 0.0))
+            node._arm_tether_pub.publish.assert_not_called()
+
+            # Open gate: 6 ticks -> stalled with positive boost
+            node.teleop_gate_callback(Trigger.Request(), Trigger.Response())
+            self.assertTrue(node.teleop_gate)
+            for _ in range(6):
+                node._publish_next_arm_tether_step()
+            st_open, boost_open, _ = q.get_anti_stall_status()
+            self.assertTrue(st_open)
+            self.assertGreater(boost_open, 0.0)
+
+            # Toggle gate OFF -> immediately resets anti-stall state
+            node.teleop_gate_callback(Trigger.Request(), Trigger.Response())
+            self.assertFalse(node.teleop_gate)
+            self.assertEqual(q.get_anti_stall_status(), (False, 0.0, 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()
